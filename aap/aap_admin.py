@@ -28,12 +28,12 @@ Ctrl+E bascule « Erreurs seulement » dans la sortie d'un traitement.
 Python 3.9+, PySide6-Essentials (QtCore, QtGui, QtWidgets) et bibliothèque standard.
 """
 
-EMPREINTE = "146837e9b71a379a"
-REPERES = "3954:63d38126,fce0b28b,348ec975,3244972d,75b7d95b,26015d4b,313f91ee,4b855886,ba014447,dc8e3db6,9b0b5c2a,47a9cbb2,38245b66,5d3e37d5,090ea99e,f4c10ab5"
+EMPREINTE = "3f205c200aae819b"
+REPERES = "3959:92f29c81,fce0b28b,348ec975,3244972d,75b7d95b,26015d4b,313f91ee,4b855886,ba014447,dc8e3db6,9b0b5c2a,47a9cbb2,38245b66,5d3e37d5,d3989221,1726ae09"
 
 APP_NAME = "AAP Admin"
 ORG_NAME = "explorateur-maison"
-VERSION = "1.4"
+VERSION = "1.5"
 VERSION_DATE = "01/12/2026"
 
 import datetime
@@ -3627,7 +3627,8 @@ class DialogueConnexion(QDialog):
         lay.addLayout(form)
         aide = etiquette("Le jeton se crée dans AAP : Utilisateur › Jetons › Ajouter (portée « Écriture » pour "
                          "pouvoir copier des droits, « Lecture » suffit sinon). Il reste en mémoire et n'est "
-                         "jamais enregistré sur le disque.", "discret")
+                         "jamais enregistré sur le disque ; l'adresse, elle, est retenue pour la prochaine fois.",
+                         "discret")
         aide.setWordWrap(True)
         lay.addWidget(aide)
 
@@ -3735,6 +3736,10 @@ class DialogueConnexion(QDialog):
             self.btn_ok.setEnabled(True)
             self.erreur.setStyleSheet("")
             self.erreur.setText(message_erreur(e))
+            if isinstance(e, HttpError) and e.status in (401, 403):
+                # Le serveur AAP a répondu : l'adresse est bonne, seul le jeton pose problème.
+                self.config.set("url", url)
+                self.config.enregistrer()
         lancer(api.detecter, ok, ko)
 
 
