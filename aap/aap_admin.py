@@ -2,26 +2,25 @@
 # -*- coding: utf-8 -*-
 """AAP Admin - console d'administration d'Ansible Automation Platform (AWX / Tower).
 
-Vues :
+Version SANS données de démonstration. Ne pas modifier ce fichier : il est fabriqué depuis
+aap_admin_demo.py par  python3 fabriquer_sans_demo.py
+
+Vues (boutons carrés en haut de la fenêtre) :
   1. Modèles et traitements : modèles de job et workflows, leurs exécutions, la sortie
-     des traitements comme dans AAP (lignes cliquables, détail JSON, filtre des erreurs),
-     paramètres de lancement (extra vars, limite, tags, mode check) ; recherche des modèles
-     aussi dans leurs extra vars et leurs questionnaires (case « Extra vars ») ; retour à la ligne
-     des lignes trop longues de la sortie.
-  Les vues se choisissent par les boutons carrés en haut de la fenêtre.
-  Modèles, utilisateurs et projets sont paginés par l'API : seule la page affichée est chargée,
-  la recherche est faite par AAP.
-  2. Utilisateurs : liste paginée, recherche, vue simulée des droits d'un utilisateur,
+     des traitements comme dans AAP (lignes cliquables, détail JSON, filtre des erreurs,
+     retour à la ligne), paramètres de lancement (extra vars, limite, tags, mode check) ;
+     recherche des modèles aussi dans leurs extra vars et questionnaires (case « Extra vars »).
+  2. Utilisateurs : recherche, vue simulée des droits d'un utilisateur,
      copie des droits d'un utilisateur A vers un utilisateur B (ajout seulement).
   3. Projets : dépôts GitLab, branche ou tag sourcé, révision, mises à jour.
+Modèles, utilisateurs et projets sont paginés par l'API : seule la page affichée est chargée,
+la recherche est faite par AAP.
 
-Au démarrage : adresse d'AAP et jeton (gardé en mémoire uniquement), ou mode démo.
+Au démarrage : adresse d'AAP et jeton (gardé en mémoire uniquement).
 
 Lancement :
-  ~/mac/explorer/venv/bin/python ~/mac/explorer/aap_admin.py            fenêtre de connexion
-  ~/mac/explorer/venv/bin/python ~/mac/explorer/aap_admin.py --demo     données de test
+  ~/mac/explorer/venv/bin/python ~/mac/explorer/aap_admin.py
   python aap_admin.py --version      version et contrôle d'intégrité
-  python aap_admin.py --tamponner    met à jour EMPREINTE / REPERES après une modification
 
 Raccourcis : Ctrl+1 / Ctrl+2 / Ctrl+3 changent de vue, F5 actualise, Ctrl+F cherche,
 Ctrl+E bascule « Erreurs seulement » dans la sortie d'un traitement.
@@ -29,12 +28,12 @@ Ctrl+E bascule « Erreurs seulement » dans la sortie d'un traitement.
 Python 3.9+, PySide6-Essentials (QtCore, QtGui, QtWidgets) et bibliothèque standard.
 """
 
-EMPREINTE = "d7c50211fec6d81d"
-REPERES = "4935:1de6142e,764afec0,918b843a,7ac63755,75c34a1a,a6223824,399f83ed,25e94abb,6a1d5c37,a6e721ac,1de095a2,cfd1c6bf,f6dcaf83,7c456b18,f086eb26,8d6c3633,a29c7ed8,2cf6bb6c,583d06aa,13433ce9"
+EMPREINTE = "146837e9b71a379a"
+REPERES = "3954:63d38126,fce0b28b,348ec975,3244972d,75b7d95b,26015d4b,313f91ee,4b855886,ba014447,dc8e3db6,9b0b5c2a,47a9cbb2,38245b66,5d3e37d5,090ea99e,f4c10ab5"
 
 APP_NAME = "AAP Admin"
 ORG_NAME = "explorateur-maison"
-VERSION = "1.3"
+VERSION = "1.4"
 VERSION_DATE = "01/12/2026"
 
 import datetime
@@ -43,15 +42,12 @@ import html
 import http.client
 import json
 import os
-import random
 import re
 import shutil
 import socket
 import ssl
 import subprocess
 import sys
-import threading
-import time
 import traceback
 import unicodedata
 import urllib.parse
@@ -760,25 +756,7 @@ class AapApi(ApiBase):
         raise derniere or HttpError(404, "API AAP introuvable")
 
 
-# ----------------------------------------------------------------------
-# Données de démonstration
-# ----------------------------------------------------------------------
-
-def _iso(d):
-    return d.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-
-
-def _sans_accent(t):
-    return "".join(c for c in unicodedata.normalize("NFKD", t) if not unicodedata.combining(c))
-
-
-_PRENOMS = ["Julie", "Marc", "Sophie", "Thomas", "Claire", "Nicolas", "Camille", "Hugo", "Laura",
-            "Pierre", "Emma", "Lucas", "Chloé", "Antoine", "Léa", "Mathieu", "Sarah", "Julien",
-            "Manon", "Romain", "Inès", "Benoît", "Élodie", "Yann"]
-_NOMS = ["Martin", "Bernard", "Dubois", "Durand", "Lefebvre", "Moreau", "Laurent", "Simon", "Michel",
-         "Garcia", "Roux", "Fournier", "Girard", "Bonnet", "Mercier", "Blanc", "Guérin", "Faure",
-         "Rousseau", "Vincent", "Morel", "Lemoine", "Perrin", "Chevalier"]
-
+# Rôles qui existent pour chaque type de ressource (sert au calcul des droits implicites).
 _ROLES_PAR_TYPE = {
     "organization": ["Admin", "Execute", "Project Admin", "Inventory Admin", "Credential Admin",
                      "Workflow Admin", "Job Template Admin", "Auditor", "Member", "Read"],
@@ -789,944 +767,6 @@ _ROLES_PAR_TYPE = {
     "project": ["Admin", "Use", "Update", "Read"],
     "credential": ["Admin", "Use", "Read"],
 }
-_AFFICHAGE_TYPE = {"organization": "Organization", "team": "Team", "job_template": "Job Template",
-                   "workflow_job_template": "Workflow Job Template", "inventory": "Inventory",
-                   "project": "Project", "credential": "Credential"}
-
-_HOTES_INV = {
-    1: ["lxprd-web01", "lxprd-web02", "lxprd-web03", "lxprd-web04", "lxprd-db01", "lxprd-db02"],
-    2: ["lxrec-web01", "lxrec-web02", "lxrec-db01"],
-    3: ["mwprd-tc01", "mwprd-tc02", "mwprd-tc03"],
-    4: ["localhost"],
-}
-
-_T_SOCLE = [("Gathering Facts", "setup"), ("Vérifier l'espace disque", "shell"),
-            ("Installer les paquets du socle", "dnf"), ("Déployer /etc/chrony.conf", "template"),
-            ("Redémarrer chronyd", "systemd"), ("Afficher la version du socle", "debug")]
-_T_TOMCAT = [("Gathering Facts", "setup"), ("Arrêter tomcat", "systemd"), ("Installer tomcat", "dnf"),
-             ("Déployer server.xml", "template"), ("Démarrer tomcat", "systemd"),
-             ("Contrôler l'URL de santé", "uri"), ("Afficher la version déployée", "debug")]
-_T_PATCH = [("Gathering Facts", "setup"), ("Vérifier l'espace disque", "shell"),
-            ("Appliquer les correctifs", "dnf"), ("Redémarrer si nécessaire", "reboot"),
-            ("Contrôler les services", "shell")]
-_T_CERT = [("Gathering Facts", "setup"), ("Lire la date d'expiration", "shell"),
-           ("Déposer le nouveau certificat", "copy"), ("Recharger nginx", "systemd")]
-_T_SAUVE = [("Gathering Facts", "setup"), ("Lancer la sauvegarde", "shell"),
-            ("Contrôler le journal de sauvegarde", "shell")]
-_T_HARD = [("Gathering Facts", "setup"), ("Appliquer les règles CIS", "template"),
-           ("Désactiver les services inutiles", "systemd"), ("Contrôler sshd_config", "shell")]
-_T_F5 = [("Lire la configuration du pool", "uri"), ("Changer l'état du membre", "uri"),
-         ("Contrôler l'état du pool", "uri")]
-
-_ECHECS = {
-    "shell": "non-zero return code",
-    "dnf": "Failed to download packages: Curl error (28): Timeout was reached",
-    "template": "Destination directory /etc/app does not exist",
-    "systemd": "Unable to start service tomcat: Job for tomcat.service failed because the control "
-               "process exited with error code.",
-    "uri": "Status code was 503 and not [200]: HTTP Error 503: Service Unavailable",
-    "copy": "Source cert/nouveau.pem not found",
-    "reboot": "Timed out waiting for last boot time check (timeout=600)",
-    "setup": "Failed to connect to the host via ssh",
-    "debug": "The task includes an option with an undefined variable",
-}
-
-
-class _DonneesDemo:
-    """Un faux AAP cohérent : organisations, équipes, utilisateurs, rôles, projets, jobs."""
-
-    def __init__(self):
-        rng = random.Random(20261201)
-        self.rng = rng
-        self.maintenant = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
-        self.roles = {}
-        self.roles_de = {}
-        self.user_roles = {}
-        self.team_roles = {}
-        self._role_id = 1
-        self.organisations = {
-            1: {"id": 1, "type": "organization", "name": "Default"},
-            2: {"id": 2, "type": "organization", "name": "Infra Linux"},
-            3: {"id": 3, "type": "organization", "name": "Middleware"},
-        }
-        for o in self.organisations.values():
-            self._creer_roles("organization", o["id"], o["name"])
-        self.equipes = {}
-        for tid, nom, org in [(1, "Exploitation", 2), (2, "Middleware N2", 3), (3, "Sécurité", 1),
-                              (4, "Développeurs", 3), (5, "Astreinte", 2)]:
-            self.equipes[tid] = {"id": tid, "type": "team", "name": nom, "organization": org,
-                                 "summary_fields": {"organization": self._ref_org(org)}}
-            self._creer_roles("team", tid, nom)
-            self.team_roles[tid] = set()
-        self.inventaires = {}
-        for iid, nom, org in [(1, "Linux Production", 2), (2, "Linux Recette", 2),
-                              (3, "Middleware Prod", 3), (4, "F5", 1)]:
-            self.inventaires[iid] = {"id": iid, "type": "inventory", "name": nom, "organization": org,
-                                     "total_hosts": len(_HOTES_INV[iid]),
-                                     "summary_fields": {"organization": self._ref_org(org)}}
-            self._creer_roles("inventory", iid, nom)
-        self.identifiants = {}
-        for cid, nom, org, genre in [(1, "Machine - compte de service ansible", 2, "Machine"),
-                                     (2, "GitLab - deploy token", 1, "Source Control"),
-                                     (3, "Vault - socle", 2, "Vault"),
-                                     (4, "F5 - compte API", 1, "Network")]:
-            self.identifiants[cid] = {"id": cid, "type": "credential", "name": nom, "organization": org,
-                                      "credential_type_name": genre,
-                                      "summary_fields": {"organization": self._ref_org(org)}}
-            self._creer_roles("credential", cid, nom)
-        self._creer_projets()
-        self._creer_modeles()
-        self._creer_utilisateurs()
-        self._creer_executions()
-        self._evenements = {}
-
-    # -- briques ---------------------------------------------------------
-    def _ref_org(self, oid):
-        return {"id": oid, "name": self.organisations[oid]["name"]}
-
-    def _creer_roles(self, rtype, rid, nom):
-        self.roles_de[(rtype, rid)] = {}
-        for nom_role in _ROLES_PAR_TYPE[rtype]:
-            r = {"id": self._role_id, "type": "role", "url": "/api/v2/roles/%d/" % self._role_id,
-                 "name": nom_role, "description": "",
-                 "summary_fields": {"resource_name": nom, "resource_type": rtype,
-                                    "resource_type_display_name": _AFFICHAGE_TYPE[rtype],
-                                    "resource_id": rid}}
-            self.roles[self._role_id] = r
-            self.roles_de[(rtype, rid)][nom_role] = self._role_id
-            self._role_id += 1
-
-    def role(self, rtype, rid, nom):
-        return self.roles_de[(rtype, rid)][nom]
-
-    def _sha(self):
-        return "%040x" % self.rng.getrandbits(160)
-
-    def _uuid(self, rng):
-        return "%08x-%04x-4%03x-%04x-%012x" % (rng.getrandbits(32), rng.getrandbits(16),
-                                                rng.getrandbits(12), rng.getrandbits(16),
-                                                rng.getrandbits(48))
-
-    def _creer_projets(self):
-        self.projets = {}
-        donnees = [
-            (6, "ansible-linux-socle", 2, "infra/ansible-linux-socle", "v3.4.2", ""),
-            (7, "ansible-middleware-tomcat", 3, "middleware/ansible-tomcat", "v1.12.0", ""),
-            (8, "ansible-middleware-websphere", 3, "middleware/ansible-websphere", "refs/tags/2.0.1",
-             "refs/tags/*:refs/remotes/origin/tags/*"),
-            (9, "ansible-securite-hardening", 1, "securite/ansible-hardening", "main", ""),
-            (10, "ansible-sauvegarde", 2, "infra/ansible-sauvegarde", "release/2026.11", ""),
-            (11, "ansible-reseau-f5", 1, "reseau/ansible-f5", "", ""),
-            (12, "ansible-supervision", 2, "infra/ansible-supervision", "v0.9.7-rc1", ""),
-            (13, "ansible-oracle", 3, "dba/ansible-oracle", "3f9c2e1a7b44d0c9e8f1a2b3c4d5e6f708192a3b", ""),
-            (14, "playbooks-poc", 1, "", "", ""),
-        ]
-        applis = ["facturation", "paie", "crm", "portail-client", "referentiel", "ged", "messagerie",
-                  "annuaire", "decisionnel", "achats", "stocks", "planning", "intranet", "extranet",
-                  "api-partenaires", "batch-nuit", "monetique", "sinistres", "contrats", "relances"]
-        for k, appli in enumerate(applis):
-            ref = ["v%d.%d.%d" % (1 + k % 4, k % 7, k * 3 % 10), "main", "release/2026.%02d" % (1 + k % 12),
-                   "", "refs/tags/%d.%d" % (2 + k % 3, k)][k % 5]
-            donnees.append((300 + k, "app-%s" % appli, 3 if k % 2 else 2, "applis/%s" % appli, ref, ""))
-        for pid, nom, org, depot, ref, refspec in donnees:
-            manuel = not depot
-            maj = self.maintenant - datetime.timedelta(hours=self.rng.randint(2, 400))
-            etat = "failed" if pid == 10 else ("successful" if not manuel else "ok")
-            p = {
-                "id": pid, "type": "project", "name": nom, "description": "",
-                "organization": org, "scm_type": "" if manuel else "git",
-                "scm_url": "" if manuel else "https://gitlab.example.com/%s.git" % depot,
-                "scm_branch": ref, "scm_refspec": refspec,
-                "scm_revision": "" if manuel else (ref if len(ref) == 40 else self._sha()),
-                "scm_clean": True, "scm_delete_on_update": False, "scm_update_on_launch": pid in (6, 7),
-                "allow_override": pid in (6, 9, 10), "scm_update_cache_timeout": 0,
-                "local_path": "_%d__%s" % (pid, nom.replace("-", "_")),
-                "status": etat, "last_updated": _iso(maj), "last_job_run": _iso(maj),
-                "credential": None if manuel else 2,
-                "summary_fields": {"organization": self._ref_org(org),
-                                   "credential": None if manuel else {"id": 2, "name": self.identifiants[2]["name"]},
-                                   "last_job": {"id": 0, "status": etat, "finished": _iso(maj)}},
-            }
-            self.projets[pid] = p
-            self._creer_roles("project", pid, nom)
-
-    def _creer_modeles(self):
-        self.modeles = {}
-        donnees = [
-            (20, "Socle Linux - Prod", 6, 1, "socle.yml", _T_SOCLE),
-            (21, "Socle Linux - Recette", 6, 2, "socle.yml", _T_SOCLE),
-            (22, "Déployer Tomcat - Prod", 7, 3, "deploy_tomcat.yml", _T_TOMCAT),
-            (23, "Arrêter Tomcat", 7, 3, "stop_tomcat.yml", _T_TOMCAT[:2]),
-            (24, "Patch Linux - Prod", 6, 1, "patch.yml", _T_PATCH),
-            (25, "Patch Linux - Recette", 6, 2, "patch.yml", _T_PATCH),
-            (26, "Renouveler les certificats", 9, 1, "certificats.yml", _T_CERT),
-            (27, "Durcissement CIS", 9, 2, "cis.yml", _T_HARD),
-            (28, "Sauvegarde applicative", 10, 1, "sauvegarde.yml", _T_SAUVE),
-            (29, "F5 - Sortir un membre du pool", 11, 4, "f5_pool.yml", _T_F5),
-            (30, "F5 - Remettre un membre dans le pool", 11, 4, "f5_pool.yml", _T_F5),
-            (31, "Déployer WebSphere", 8, 3, "deploy_was.yml", _T_TOMCAT),
-            (32, "Installer l'agent de supervision", 12, 1, "agent.yml", _T_SOCLE[:3]),
-            (33, "Oracle - Contrôle des tablespaces", 13, 1, "tablespaces.yml", _T_SAUVE),
-        ]
-        def q(variable, question, genre="text", defaut="", choix=None):
-            e = {"variable": variable, "question_name": question, "type": genre, "required": True,
-                 "default": "$encrypted$" if genre == "password" else defaut}
-            if choix:
-                e["choices"] = choix
-            return e
-        variables = {
-            20: {"ntp_serveurs": ["ntp1.example.com", "ntp2.example.com"], "paquets_socle": ["chrony", "vim", "tmux"]},
-            22: {"tomcat_port": 8443, "tomcat_utilisateur": "tomcat", "url_sante": "/manager/health"},
-            23: {"tomcat_service": "tomcat"},
-            24: {"depot_satellite": "rhel8-prod", "exclure_paquets": ["kernel*", "java-*"]},
-            26: {"keystore": "/opt/app/conf/keystore.p12"},
-            27: "---\ncis_niveau: 1\nexceptions:\n  - \"5.2.4\"\n  - \"6.1.10\"\n",
-            28: {"retention_jours": 30, "destination": "nfs-sauvegarde:/export/app"},
-            29: {"f5_partition": "Common", "pool": "pool_tomcat_8443"},
-            31: {"was_profil": "AppSrv01", "cellule": "mwprdCell01"},
-            32: {"agent_version": "7.4.2", "serveur_supervision": "supervision.example.com"},
-            33: {"seuil_alerte_pct": 85, "base": "ORAPRD1"},
-        }
-        variables[21] = variables[20]
-        variables[25] = dict(variables[24], depot_satellite="rhel8-recette")
-        variables[30] = variables[29]
-        enquetes = {
-            22: [q("version_cible", "Version de tomcat à déployer", defaut="9.0.87"),
-                 q("redemarrer", "Redémarrer après déploiement ?", "multiplechoice", "oui", ["oui", "non"]),
-                 q("mot_de_passe_manager", "Mot de passe du manager", "password")],
-            24: [q("reboot_autorise", "Redémarrage autorisé ?", "multiplechoice", "non", ["oui", "non"]),
-                 q("lot", "Lot de serveurs", "multiplechoice", "A", "A\nB\nC")],
-            26: [q("domaines", "Domaines du certificat (un par ligne)", "textarea", "app.example.com"),
-                 q("mot_de_passe_keystore", "Mot de passe du keystore", "password")],
-            29: [q("membre", "Membre du pool (hôte:port)", defaut="mwprd-tc01:8443")],
-            30: [q("membre", "Membre du pool (hôte:port)", defaut="mwprd-tc01:8443")],
-        }
-        for jid, nom, proj, inv, playbook, taches in donnees:
-            org = self.projets[proj]["organization"]
-            ev = variables.get(jid, {})
-            self.modeles[jid] = {
-                "id": jid, "type": "job_template", "name": nom, "description": "",
-                "project": proj, "inventory": inv, "playbook": playbook, "organization": org,
-                "scm_branch": "v3.5.0-rc2" if jid == 21 else "", "ask_scm_branch_on_launch": jid == 21,
-                "extra_vars": ev if isinstance(ev, str) else (json.dumps(ev, ensure_ascii=False) if ev else ""),
-                "survey_enabled": jid in enquetes, "_enquete": enquetes.get(jid, []),
-                "_taches": taches,
-                "summary_fields": {"organization": self._ref_org(org),
-                                   "project": {"id": proj, "name": self.projets[proj]["name"]},
-                                   "inventory": {"id": inv, "name": self.inventaires[inv]["name"]}},
-            }
-            self._creer_roles("job_template", jid, nom)
-        # modèles supplémentaires (pour voir la pagination)
-        applis = ["facturation", "paie", "crm", "portail-client", "referentiel", "ged", "messagerie",
-                  "annuaire", "decisionnel", "achats", "stocks", "planning", "intranet", "extranet",
-                  "api-partenaires", "batch-nuit", "monetique", "sinistres", "contrats", "relances"]
-        actions = [("Déployer", _T_TOMCAT, "deploy.yml"), ("Redémarrer", _T_TOMCAT[:2] + _T_TOMCAT[4:5], "restart.yml"),
-                   ("Contrôler", _T_SAUVE, "check.yml")]
-        jid = 200
-        for k, appli in enumerate(applis):
-            for verbe, taches, playbook in actions[:2 if k % 3 else 3]:
-                pid = 300 + k
-                nom = "%s %s" % (verbe, appli)
-                org = 3 if k % 2 else 2
-                self.modeles[jid] = {
-                    "id": jid, "type": "job_template", "name": nom, "description": "", "project": pid,
-                    "inventory": 3 if org == 3 else 1, "playbook": playbook, "organization": org,
-                    "scm_branch": "", "ask_scm_branch_on_launch": False,
-                    "extra_vars": json.dumps({"appli": appli, "port_http": 8080 + k}),
-                    "survey_enabled": False, "_enquete": [], "_taches": taches,
-                    "summary_fields": {"organization": self._ref_org(org),
-                                       "project": {"id": pid, "name": self.projets[pid]["name"]},
-                                       "inventory": {"id": 3 if org == 3 else 1,
-                                                     "name": self.inventaires[3 if org == 3 else 1]["name"]}},
-                }
-                self._creer_roles("job_template", jid, nom)
-                jid += 1
-        self.workflows = {}
-        vars_wf = {40: {"pool": "pool_tomcat_8443"}, 41: {"lot": "A", "fenetre": {"debut": "22:00", "fin": "23:30"}}}
-        enquetes_wf = {40: [q("version_cible", "Version de tomcat à déployer", defaut="9.0.87"),
-                            q("ticket_changement", "Numéro de changement", defaut="CHG")]}
-        for wid, nom, org, noeuds in [(40, "Déploiement Tomcat complet", 3, [29, 23, 22, 30]),
-                                      (41, "Patch mensuel Linux", 2, [28, 24, 32]),
-                                      (42, "Rotation des certificats", 1, [26, 22])]:
-            self.workflows[wid] = {"id": wid, "type": "workflow_job_template", "name": nom,
-                                   "extra_vars": json.dumps(vars_wf[wid]) if wid in vars_wf else "",
-                                   "survey_enabled": wid in enquetes_wf, "_enquete": enquetes_wf.get(wid, []),
-                                   "description": "", "organization": org, "_noeuds": noeuds,
-                                   "summary_fields": {"organization": self._ref_org(org)}}
-            self._creer_roles("workflow_job_template", wid, nom)
-
-    def _creer_utilisateurs(self):
-        rng = self.rng
-        self.utilisateurs = {}
-        debut = self.maintenant - datetime.timedelta(days=900)
-
-        def ajouter(uid, login, prenom, nom, su=False, aud=False, ldap=True):
-            cree = debut + datetime.timedelta(days=rng.randint(0, 800))
-            dern = self.maintenant - datetime.timedelta(minutes=rng.randint(5, 60 * 24 * 40))
-            self.utilisateurs[uid] = {
-                "id": uid, "type": "user", "username": login, "first_name": prenom, "last_name": nom,
-                "email": ("%s@example.com" % login) if prenom else "", "is_superuser": su,
-                "is_system_auditor": aud, "created": _iso(cree),
-                "last_login": _iso(dern) if rng.random() > 0.1 else None,
-                "ldap_dn": ("uid=%s,ou=people,dc=example,dc=com" % login) if ldap else "",
-                "external_account": None,
-            }
-            self.user_roles[uid] = set()
-
-        ajouter(1, "admin", "", "", su=True, ldap=False)
-        ajouter(2, "auditeur", "Compte", "Audit", aud=True, ldap=False)
-        ajouter(3, "svc-ansible-api", "", "", ldap=False)
-        vus = set()
-        uid = 4
-        while uid < 61:
-            p, n = rng.choice(_PRENOMS), rng.choice(_NOMS)
-            login = _sans_accent((p[0] + n).lower()).replace(" ", "")
-            if login in vus:
-                continue
-            vus.add(login)
-            ajouter(uid, login, p, n)
-            uid += 1
-        r = self.role
-        # équipes : appartenance par le rôle Member de l'équipe
-        membres = {1: list(range(4, 20)), 2: list(range(18, 30)), 3: list(range(30, 36)),
-                   4: list(range(36, 50)), 5: [4, 5, 6, 18, 19]}
-        for tid, uids in membres.items():
-            for u in uids:
-                self.user_roles[u].add(r("team", tid, "Member"))
-        self.user_roles[4].add(r("team", 1, "Admin"))
-        # droits des équipes
-        tr = self.team_roles
-        tr[1] |= {r("organization", 2, "Execute"), r("inventory", 1, "Use"), r("inventory", 2, "Use"),
-                  r("organization", 2, "Read"), r("credential", 1, "Use")}
-        tr[2] |= {r("job_template", 22, "Execute"), r("job_template", 23, "Execute"),
-                  r("job_template", 31, "Execute"), r("workflow_job_template", 40, "Execute"),
-                  r("inventory", 3, "Read"), r("project", 7, "Read"), r("project", 8, "Read")}
-        tr[3] |= {r("organization", 1, "Admin"), r("job_template", 27, "Admin")}
-        tr[4] |= {r("job_template", 22, "Read"), r("project", 7, "Use"), r("project", 8, "Use")}
-        tr[5] |= {r("workflow_job_template", 41, "Execute"), r("job_template", 28, "Execute"),
-                  r("job_template", 29, "Execute"), r("job_template", 30, "Execute")}
-        # droits directs, pour que la copie A -> B ait de la matière
-        self.user_roles[4] |= {r("job_template", 26, "Execute"), r("project", 6, "Update"),
-                               r("organization", 3, "Job Template Admin"), r("credential", 3, "Use")}
-        self.user_roles[5] |= {r("job_template", 20, "Execute"), r("job_template", 24, "Execute"),
-                               r("inventory", 1, "Ad Hoc")}
-        self.user_roles[18] |= {r("job_template", 31, "Admin"), r("workflow_job_template", 42, "Approve")}
-        for u in range(50, 61):
-            jt = rng.choice(list(self.modeles))
-            self.user_roles[u].add(r("job_template", jt, rng.choice(["Execute", "Read"])))
-        self.user_roles[3] |= {r("organization", 2, "Admin"), r("organization", 3, "Admin")}
-
-    def _creer_executions(self):
-        rng = self.rng
-        lancements = []
-        for jid in self.modeles:
-            for _ in range(rng.randint(4, 13)):
-                quand = self.maintenant - datetime.timedelta(minutes=rng.randint(30, 60 * 24 * 30))
-                lancements.append((quand, "job", jid))
-        for wid in self.workflows:
-            for _ in range(rng.randint(3, 6)):
-                quand = self.maintenant - datetime.timedelta(minutes=rng.randint(60, 60 * 24 * 30))
-                lancements.append((quand, "wf", wid))
-        lancements.sort()
-        self.jobs, self.jobs_par_modele = {}, {}
-        self.wjobs, self.wjobs_par_wf, self.noeuds = {}, {}, {}
-        prochain = [1200]
-
-        def nouvel_id():
-            prochain[0] += 1
-            return prochain[0]
-
-        lanceurs = [u for u in self.utilisateurs.values() if u["first_name"]]
-        for quand, genre, mid in lancements:
-            auteur = rng.choice(lanceurs[:30])
-            if genre == "job":
-                etat = rng.choices(["successful", "failed", "canceled", "error"], [74, 18, 4, 4])[0]
-                self._ajouter_job(nouvel_id(), mid, quand, etat, auteur,
-                                  "scheduled" if rng.random() < 0.3 else "manual")
-            else:
-                wf = self.workflows[mid]
-                wjid = nouvel_id()
-                debut = quand
-                noeuds, echec = [], False
-                vars_wf = {"ticket_changement": "CHG%07d" % rng.randint(10000, 999999),
-                           "demandeur": auteur["username"], "environnement": "prod",
-                           "fenetre": {"debut": "22:00", "fin": "23:30"}}
-                if "Tomcat" in wf["name"]:
-                    vars_wf["version_cible"] = "9.0.%d" % rng.randint(80, 98)
-                for k, jt in enumerate(wf["_noeuds"]):
-                    noeud = {"id": wjid * 10 + k, "type": "workflow_job_node", "identifier": "noeud-%d" % (k + 1),
-                             "do_not_run": echec, "job": None,
-                             "summary_fields": {"unified_job_template": {"id": jt, "name": self.modeles[jt]["name"],
-                                                                         "unified_job_type": "job"}}}
-                    if not echec:
-                        etat = rng.choices(["successful", "failed"], [85, 15])[0]
-                        job = self._ajouter_job(nouvel_id(), jt, debut, etat, auteur, "workflow", vars_wf)
-                        debut = parse_date(job["finished"]) + datetime.timedelta(seconds=2)
-                        noeud["job"] = job["id"]
-                        noeud["summary_fields"]["job"] = {"id": job["id"], "name": job["name"], "type": "job",
-                                                          "status": etat, "failed": job["failed"],
-                                                          "elapsed": job["elapsed"]}
-                        echec = etat != "successful"
-                    noeuds.append(noeud)
-                fin = debut
-                self.wjobs[wjid] = {
-                    "id": wjid, "type": "workflow_job", "name": wf["name"],
-                    "status": "failed" if echec else "successful", "failed": echec,
-                    "started": _iso(quand), "finished": _iso(fin), "elapsed": (fin - quand).total_seconds(),
-                    "launch_type": "manual", "workflow_job_template": mid, "unified_job_template": mid,
-                    "job_explanation": "", "limit": "", "extra_vars": json.dumps(vars_wf),
-                    "launched_by": {"id": auteur["id"], "name": auteur["username"], "type": "user"},
-                    "summary_fields": {"workflow_job_template": {"id": mid, "name": wf["name"]},
-                                       "unified_job_template": {"id": mid, "name": wf["name"],
-                                                                "unified_job_type": "workflow_job"},
-                                       "created_by": {"id": auteur["id"], "username": auteur["username"]}},
-                }
-                self.wjobs_par_wf.setdefault(mid, []).append(wjid)
-                self.noeuds[wjid] = noeuds
-        # le dernier job d'un modèle est en cours
-        dernier = self.jobs_par_modele[22][-1]
-        self.jobs[dernier].update({"status": "running", "failed": False, "finished": None,
-                                   "elapsed": (self.maintenant - parse_date(self.jobs[dernier]["started"])).total_seconds(),
-                                   "job_explanation": ""})
-        # mises à jour des projets
-        self.majs, self.majs_par_projet = {}, {}
-        for pid, p in self.projets.items():
-            if not p["scm_type"]:
-                continue
-            for k in reversed(range(rng.randint(3, 6))):
-                quand = parse_date(p["last_updated"]) - datetime.timedelta(days=k * rng.randint(1, 6))
-                mid = nouvel_id()
-                etat = p["status"] if k == 0 else rng.choices(["successful", "failed"], [90, 10])[0]
-                duree = rng.uniform(4, 25)
-                self.majs[mid] = {
-                    "id": mid, "type": "project_update", "name": p["name"], "status": etat,
-                    "failed": etat == "failed", "started": _iso(quand),
-                    "finished": _iso(quand + datetime.timedelta(seconds=duree)), "elapsed": round(duree, 3),
-                    "launch_type": "manual" if k else "sync", "scm_branch": p["scm_branch"],
-                    "scm_revision": p["scm_revision"] if k == 0 else self._sha(), "project": pid,
-                    "job_explanation": "", "unified_job_template": pid,
-                    "summary_fields": {"project": {"id": pid, "name": p["name"]},
-                                       "unified_job_template": {"id": pid, "name": p["name"],
-                                                                "unified_job_type": "project_update"}},
-                }
-                self.majs_par_projet.setdefault(pid, []).append(mid)
-            self.projets[pid]["summary_fields"]["last_job"]["id"] = self.majs_par_projet[pid][-1]
-
-    def _variables_demo(self, m, rng, vars_wf):
-        nom = m["name"]
-        v = {"environnement": "prod" if "Prod" in nom else "recette"}
-        if "Tomcat" in nom or "WebSphere" in nom:
-            v.update({"version_cible": "9.0.%d" % rng.randint(80, 98), "redemarrer": rng.random() < 0.8,
-                      "url_sante": "/manager/health", "jvm": {"xms": "1g", "xmx": rng.choice(["2g", "4g"])}})
-        elif "Patch" in nom:
-            v.update({"reboot_autorise": rng.random() < 0.7, "exclure_paquets": ["kernel*", "java-*"],
-                      "lot": rng.choice(["A", "B", "C"])})
-        elif "certificats" in nom:
-            v.update({"domaines": ["app.example.com", "api.example.com"], "duree_jours": 397,
-                      "mot_de_passe_keystore": "$encrypted$"})
-        elif "F5" in nom:
-            v.update({"pool": "pool_tomcat_8443", "membre": "mwprd-tc0%d:8443" % rng.randint(1, 3),
-                      "etat_membre": "disabled" if "Sortir" in nom else "enabled"})
-        elif "Sauvegarde" in nom or "Oracle" in nom:
-            v.update({"retention_jours": rng.choice([7, 30, 90]), "compression": True})
-        if rng.random() < 0.5:
-            v["ticket_changement"] = "CHG%07d" % rng.randint(10000, 999999)
-        if vars_wf:
-            v.update(vars_wf)
-        return v
-
-    def _ajouter_job(self, jid, mid, quand, etat, auteur, lancement, vars_wf=None):
-        rng = self.rng
-        m = self.modeles[mid]
-        variables = self._variables_demo(m, rng, vars_wf)
-        tags = rng.choice(["", "", "", "deploy", "config,restart"])
-        sauter = rng.choice(["", "", "", "", "reboot"])
-        duree = rng.uniform(20, 900)
-        fin = quand + datetime.timedelta(seconds=duree)
-        hotes = _HOTES_INV[m["inventory"]]
-        limite = rng.choice(hotes) if (len(hotes) > 2 and rng.random() < 0.25) else ""
-        explication, trace = "", ""
-        if etat == "canceled":
-            explication = "Job annulé à la demande de l'utilisateur."
-        elif etat == "error":
-            explication = "Job terminated due to error"
-            trace = ("Traceback (most recent call last):\n"
-                     "  File \"/var/lib/awx/venv/awx/lib/python3.11/site-packages/awx/main/tasks/jobs.py\", "
-                     "line 604, in run\n    res = ansible_runner.interface.run(**params)\n"
-                     "awx.main.exceptions.PostRunError: le conteneur d'exécution s'est arrêté (code 137 : "
-                     "mémoire insuffisante)")
-        job = {
-            "id": jid, "type": "job", "name": m["name"], "status": etat,
-            "failed": etat in ("failed", "error"), "started": _iso(quand), "finished": _iso(fin),
-            "elapsed": round(duree, 3), "launch_type": lancement, "limit": limite,
-            "playbook": m["playbook"], "job_template": mid, "unified_job_template": mid,
-            "scm_branch": m["scm_branch"] or self.projets[m["project"]]["scm_branch"],
-            "scm_revision": self.projets[m["project"]]["scm_revision"] or "",
-            "job_explanation": explication, "result_traceback": trace, "forks": 5,
-            "verbosity": rng.choice([0, 0, 0, 1, 2]), "job_type": "check" if rng.random() < 0.08 else "run",
-            "job_tags": tags, "skip_tags": sauter, "diff_mode": rng.random() < 0.2, "timeout": 0,
-            "extra_vars": json.dumps(variables, ensure_ascii=False),
-            "launched_by": {"id": auteur["id"], "name": auteur["username"], "type": "user"},
-            "summary_fields": {
-                "job_template": {"id": mid, "name": m["name"]},
-                "unified_job_template": {"id": mid, "name": m["name"], "unified_job_type": "job"},
-                "inventory": {"id": m["inventory"], "name": self.inventaires[m["inventory"]]["name"]},
-                "project": {"id": m["project"], "name": self.projets[m["project"]]["name"]},
-                "created_by": {"id": auteur["id"], "username": auteur["username"]},
-                "execution_environment": {"id": 1, "name": "Default execution environment"},
-            },
-        }
-        self.jobs[jid] = job
-        self.jobs_par_modele.setdefault(mid, []).append(jid)
-        return job
-
-    # -- événements (sortie des traitements), générés à la demande ----------
-    def evenements_job(self, jid):
-        if ("job", jid) in self._evenements:
-            return self._evenements[("job", jid)]
-        job = self.jobs[jid]
-        m = self.modeles[job["job_template"]]
-        hotes = _HOTES_INV[m["inventory"]]
-        if job["limit"]:
-            hotes = [job["limit"]]
-        plays = [(m["name"], m["_taches"])]
-        evs = self._simuler(job, hotes, plays, m["playbook"], random.Random(jid * 7919))
-        self._evenements[("job", jid)] = evs
-        return evs
-
-    def evenements_maj(self, mid):
-        if ("pu", mid) in self._evenements:
-            return self._evenements[("pu", mid)]
-        maj = self.majs[mid]
-        taches = [("update project using git", "ansible.builtin.git"), ("Repository Version", "debug"),
-                  ("Fetch galaxy roles from roles/requirements.(yml/yaml)", "command")]
-        evs = self._simuler(maj, ["localhost"], [("Update source code", taches)], "project_update.yml",
-                            random.Random(mid * 104729), est_maj=True)
-        self._evenements[("pu", mid)] = evs
-        return evs
-
-    def _resultat(self, module, hote, change, rng, est_maj=False, job=None):
-        if module == "setup":
-            return {"ansible_facts": {"ansible_distribution": "RedHat", "ansible_distribution_version": "8.10",
-                                      "ansible_hostname": hote, "ansible_memtotal_mb": rng.choice([7682, 15884, 31872]),
-                                      "ansible_processor_vcpus": rng.choice([2, 4, 8])},
-                    "changed": False, "_ansible_no_log": False}
-        if module in ("shell", "command"):
-            sortie = "Filesystem      Size  Used Avail Use%% Mounted on\n/dev/mapper/vg-var  20G  %dG  %dG  %d%% /var" % (
-                rng.randint(4, 15), rng.randint(4, 15), rng.randint(20, 85))
-            return {"changed": change, "cmd": "df -h /var", "rc": 0, "stdout": sortie, "stderr": "",
-                    "stdout_lines": sortie.split("\n"), "stderr_lines": [], "delta": "0:00:00.0%02d" % rng.randint(10, 99)}
-        if module == "dnf":
-            return {"changed": change, "msg": "", "rc": 0,
-                    "results": ["Installed: chrony-4.5-1.el8.x86_64"] if change else ["Nothing to do"]}
-        if module in ("template", "copy"):
-            return {"changed": change, "dest": "/etc/app/app.conf", "mode": "0644", "owner": "root",
-                    "group": "root", "size": rng.randint(400, 9000), "state": "file",
-                    "checksum": "%040x" % rng.getrandbits(160)}
-        if module == "systemd":
-            return {"changed": change, "name": "tomcat", "state": "started",
-                    "status": {"ActiveState": "active", "SubState": "running"}}
-        if module == "uri":
-            return {"changed": False, "status": 200, "url": "https://%s:8443/health" % hote,
-                    "msg": "OK (unknown bytes)", "elapsed": rng.randint(0, 2), "json": {"status": "UP"}}
-        if module == "reboot":
-            return {"changed": change, "elapsed": rng.randint(40, 120), "rebooted": change}
-        if module == "ansible.builtin.git":
-            return {"changed": change, "after": job.get("scm_revision", ""), "before": "%040x" % rng.getrandbits(160),
-                    "remote_url_changed": False}
-        if module == "debug":
-            if est_maj:
-                return {"msg": "Repository Version %s" % job.get("scm_revision", ""), "changed": False}
-            return {"msg": "Version déployée : %d.%d.%d" % (rng.randint(1, 9), rng.randint(0, 20), rng.randint(0, 99)),
-                    "changed": False}
-        return {"changed": change}
-
-    def _simuler(self, job, hotes, plays, playbook, rng, est_maj=False):
-        evs = []
-        etat = job["status"]
-        debut = parse_date(job["started"])
-        compteur = [0]
-        ligne = [0]
-        stats = {k: {} for k in ("ok", "changed", "failures", "dark", "skipped", "ignored", "rescued", "processed")}
-        uuid_playbook = self._uuid(rng)
-
-        def ajouter(evenement, stdout, parent="", **extra):
-            compteur[0] += 1
-            n = stdout.count("\r\n") + (1 if stdout else 0)
-            quand = debut + datetime.timedelta(seconds=compteur[0] * 1.7)
-            ev = {"id": job["id"] * 1000 + compteur[0], "type": "job_event" if not est_maj else "project_update_event",
-                  "counter": compteur[0], "event": evenement, "event_display": evenement,
-                  "failed": False, "changed": False, "uuid": self._uuid(rng), "parent_uuid": parent,
-                  "host": None, "host_name": "", "playbook": playbook, "play": "", "task": "", "role": "",
-                  "stdout": stdout, "start_line": ligne[0], "end_line": ligne[0] + n, "verbosity": 0,
-                  "created": _iso(quand), "event_data": {"playbook": playbook, "playbook_uuid": uuid_playbook}}
-            ev.update(extra)
-            ligne[0] += n
-            evs.append(ev)
-            return ev
-
-        if not est_maj:
-            ajouter("verbose", "Identity added: /runner/artifacts/%d/ssh_key_data (cle-ansible)" % job["id"])
-        ajouter("playbook_on_start", "")
-        if etat == "error":
-            ajouter("verbose", "\x1b[0;31mERROR! couldn't resolve module/action 'community.general.app_status'. "
-                               "This often indicates a misspelling, missing collection, or incorrect module path."
-                               "\x1b[0m\r\n\r\nThe error appears to be in '/runner/project/roles/app/tasks/main.yml': "
-                               "line 14, column 3, but may\r\nbe elsewhere in the file depending on the exact syntax problem.")
-            return evs
-        actifs = list(hotes)
-        arret_tache = None
-        if etat in ("canceled", "running"):
-            arret_tache = rng.randint(1, max(1, len(plays[0][1]) - 1))
-        tache_echec = hote_echec = None
-        if etat == "failed":
-            tache_echec = rng.randint(0, len(plays[0][1]) - 1)
-            hote_echec = rng.choice(hotes)
-        ignore_tache = None
-        if etat == "successful" and rng.random() < 0.35 and len(plays[0][1]) > 1:
-            ignore_tache = 1
-        for nom_play, taches in plays:
-            play = ajouter("playbook_on_play_start", "\r\nPLAY [%s] %s" % (nom_play, "*" * max(3, 70 - len(nom_play))),
-                           play=nom_play, parent=uuid_playbook)
-            play["event_data"].update({"play": nom_play, "play_pattern": "all", "name": nom_play})
-            for k, (nom_tache, module) in enumerate(taches):
-                if arret_tache is not None and k >= arret_tache:
-                    break
-                tache = ajouter("playbook_on_task_start", "\r\nTASK [%s] %s" % (nom_tache, "*" * max(3, 70 - len(nom_tache))),
-                                play=nom_play, task=nom_tache, parent=play["uuid"])
-                tache["event_data"].update({"play": nom_play, "task": nom_tache, "task_action": module,
-                                            "name": nom_tache, "is_conditional": False,
-                                            "task_path": "/runner/project/%s:%d" % (playbook, 10 + k * 7)})
-                for hote in list(actifs):
-                    t0 = parse_date(tache["created"])
-                    duree = round(rng.uniform(0.3, 6.0), 3)
-                    data = {"play": nom_play, "play_pattern": "all", "task": nom_tache, "task_action": module,
-                            "resolved_action": module if "." in module else "ansible.builtin." + module,
-                            "task_path": tache["event_data"]["task_path"], "host": hote, "remote_addr": hote,
-                            "start": _iso(t0), "end": _iso(t0 + datetime.timedelta(seconds=duree)),
-                            "duration": duree, "event_loop": None, "role": "", "playbook": playbook}
-                    commun = dict(play=nom_play, task=nom_tache, host_name=hote, host=sum(ord(c) for c in hote),
-                                  parent=tache["uuid"])
-                    stats["processed"][hote] = 1
-                    if tache_echec == k and hote == hote_echec:
-                        if module == "setup":
-                            msg = "Failed to connect to the host via ssh: ssh: connect to host %s port 22: Connection timed out" % hote
-                            res = {"changed": False, "msg": msg, "unreachable": True}
-                            data["res"] = res
-                            ajouter("runner_on_unreachable", "\x1b[1;31mfatal: [%s]: UNREACHABLE! => %s\x1b[0m"
-                                    % (hote, json.dumps(res, ensure_ascii=False)), failed=True, event_data=data, **commun)
-                            stats["dark"][hote] = 1
-                        else:
-                            res = {"changed": False, "msg": _ECHECS.get(module, "MODULE FAILURE"), "rc": 1,
-                                   "stderr": _ECHECS.get(module, ""), "stdout": "", "_ansible_no_log": False}
-                            if module in ("shell", "command"):
-                                res.update({"cmd": "/opt/app/bin/controle.sh", "stderr": "controle.sh: le service app ne répond pas",
-                                            "stderr_lines": ["controle.sh: le service app ne répond pas"]})
-                            data["res"] = res
-                            ajouter("runner_on_failed", "\x1b[0;31mfatal: [%s]: FAILED! => %s\x1b[0m"
-                                    % (hote, json.dumps(res, ensure_ascii=False)), failed=True, event_data=data, **commun)
-                            stats["failures"][hote] = 1
-                        actifs.remove(hote)
-                        continue
-                    if ignore_tache == k and hote == hotes[-1]:
-                        res = {"changed": False, "rc": 1, "cmd": "df -h /var", "msg": "non-zero return code",
-                               "stderr": "df: /var: No such file or directory", "stdout": ""}
-                        data["res"] = res
-                        data["ignore_errors"] = True
-                        ajouter("runner_on_failed", "\x1b[0;31mfatal: [%s]: FAILED! => %s\x1b[0m\r\n\x1b[0;36m...ignoring\x1b[0m"
-                                % (hote, json.dumps(res, ensure_ascii=False)), failed=True, event_data=data, **commun)
-                        stats["ignored"][hote] = stats["ignored"].get(hote, 0) + 1
-                        stats["ok"][hote] = stats["ok"].get(hote, 0) + 1
-                        continue
-                    if module == "reboot" and rng.random() < 0.4:
-                        data["res"] = {"changed": False, "skip_reason": "Conditional result was False", "skipped": True}
-                        ajouter("runner_on_skipped", "\x1b[0;36mskipping: [%s]\x1b[0m" % hote, event_data=data, **commun)
-                        stats["skipped"][hote] = stats["skipped"].get(hote, 0) + 1
-                        continue
-                    change = module in ("template", "copy", "systemd", "dnf", "reboot", "ansible.builtin.git") and rng.random() < 0.6
-                    res = self._resultat(module, hote, change, rng, est_maj, job)
-                    data["res"] = res
-                    if module == "debug":
-                        sortie = "\x1b[0;32mok: [%s] => {\x1b[0m\r\n\x1b[0;32m    \"msg\": \"%s\"\x1b[0m\r\n\x1b[0;32m}\x1b[0m" % (hote, res["msg"])
-                    elif change:
-                        sortie = "\x1b[0;33mchanged: [%s]\x1b[0m" % hote
-                    else:
-                        sortie = "\x1b[0;32mok: [%s]\x1b[0m" % hote
-                    ajouter("runner_on_ok", sortie, changed=change, event_data=data, **commun)
-                    stats["ok"][hote] = stats["ok"].get(hote, 0) + 1
-                    if change:
-                        stats["changed"][hote] = stats["changed"].get(hote, 0) + 1
-                if tache_echec == k and not actifs:
-                    break
-            if tache_echec is not None and len(hotes) > 1 and actifs:
-                pass
-        if etat in ("canceled", "running"):
-            return evs
-        lignes = ["", "PLAY RECAP %s" % ("*" * 61)]
-        for hote in hotes:
-            ok = stats["ok"].get(hote, 0)
-            ch = stats["changed"].get(hote, 0)
-            ko = stats["failures"].get(hote, 0)
-            dk = stats["dark"].get(hote, 0)
-            sk = stats["skipped"].get(hote, 0)
-            ig = stats["ignored"].get(hote, 0)
-            coul = "0;31" if (ko or dk) else ("0;33" if ch else "0;32")
-            lignes.append("\x1b[%sm%-26s\x1b[0m : \x1b[0;32mok=%-4d\x1b[0m \x1b[0;33mchanged=%-4d\x1b[0m "
-                          "%sunreachable=%-4d\x1b[0m %sfailed=%-4d\x1b[0m skipped=%-4d rescued=0    ignored=%-4d"
-                          % (coul, hote, ok, ch, "\x1b[1;31m" if dk else "\x1b[0m", dk,
-                             "\x1b[0;31m" if ko else "\x1b[0m", ko, sk, ig))
-        data = {k: v for k, v in stats.items()}
-        data["playbook"] = playbook
-        ajouter("playbook_on_stats", "\r\n".join(lignes), failed=etat == "failed", event_data=data, parent=uuid_playbook)
-        return evs
-
-
-class DemoApi(ApiBase):
-    """Faux AAP en mémoire : mêmes chemins et mêmes réponses (paginées) que l'API v2."""
-    demo = True
-    hote = "aap-demo.example.com"
-    version = "24.6.1 (démo)"
-
-    def __init__(self):
-        self.d = _DonneesDemo()
-        self._verrou = threading.Lock()
-
-    def _normaliser(self, chemin, params):
-        p = {}
-        if "?" in chemin:
-            chemin, q = chemin.split("?", 1)
-            p.update(dict(urllib.parse.parse_qsl(q)))
-        for k, v in (params or {}).items():
-            p[k] = str(v)
-        if chemin.startswith("/api/v2/"):
-            chemin = chemin[len("/api/v2/"):]
-        return chemin.lstrip("/"), p
-
-    def get(self, chemin, params=None):
-        time.sleep(0.06)
-        chemin, p = self._normaliser(chemin, params)
-        with self._verrou:
-            return json.loads(json.dumps(self._router(chemin, p)))
-
-    def post(self, chemin, corps):
-        time.sleep(0.05)
-        chemin, _ = self._normaliser(chemin, None)
-        m = re.fullmatch(r"users/(\d+)/roles/", chemin)
-        with self._verrou:
-            if not m:
-                raise HttpError(405, message_http(405, "démo : seule l'attribution de rôles est simulée"))
-            uid = int(m.group(1))
-            if uid not in self.d.utilisateurs:
-                raise HttpError(404, message_http(404, ""))
-            rid = int((corps or {}).get("id", 0))
-            if rid not in self.d.roles:
-                raise HttpError(400, message_http(400, "rôle %d inconnu" % rid))
-            if (corps or {}).get("disassociate"):
-                raise HttpError(405, message_http(405, "retrait de droits non proposé"))
-            self.d.user_roles[uid].add(rid)
-            return {}
-
-    # -- routage -----------------------------------------------------------
-    def _page(self, elements, chemin, p, defaut=25):
-        try:
-            page = max(1, int(p.get("page", 1)))
-            taille = min(200, max(1, int(p.get("page_size", defaut))))
-        except ValueError:
-            raise HttpError(400, message_http(400, "page invalide"))
-        debut = (page - 1) * taille
-        if elements and debut >= len(elements):
-            raise HttpError(404, message_http(404, "Page invalide."))
-        res = {"count": len(elements), "next": None, "previous": None,
-               "results": elements[debut:debut + taille]}
-        if debut + taille < len(elements):
-            q = dict(p)
-            q["page"] = str(page + 1)
-            res["next"] = "/api/v2/%s?%s" % (chemin, urllib.parse.urlencode(q))
-        if page > 1:
-            q = dict(p)
-            q["page"] = str(page - 1)
-            res["previous"] = "/api/v2/%s?%s" % (chemin, urllib.parse.urlencode(q))
-        return res
-
-    @staticmethod
-    def _trier(elements, ordre, defaut="id"):
-        ordre = ordre or defaut
-        inverse = ordre.startswith("-")
-        cle = ordre.lstrip("-")
-        return sorted(elements, key=lambda e: (e.get(cle) is None, str(e.get(cle) or "").lower()
-                                               if not isinstance(e.get(cle), (int, float)) else e.get(cle)),
-                      reverse=inverse)
-
-    @staticmethod
-    def _cherche(elements, texte, champs):
-        if not texte:
-            return elements
-        t = texte.lower()
-        return [e for e in elements if any(t in str(e.get(c) or "").lower() for c in champs)]
-
-    @staticmethod
-    def _filtres_api(elements, p):
-        """Filtres de l'API v2 : champ__icontains=x et or__champ__icontains=x (OU entre eux)."""
-        ou = [(k[4:-len("__icontains")], v.lower()) for k, v in p.items()
-              if k.startswith("or__") and k.endswith("__icontains")]
-        if ou:
-            elements = [e for e in elements if any(v in str(e.get(c) or "").lower() for c, v in ou)]
-        for k, v in p.items():
-            if k.endswith("__icontains") and not k.startswith("or__"):
-                champ = k[:-len("__icontains")]
-                elements = [e for e in elements if v.lower() in str(e.get(champ) or "").lower()]
-        return elements
-
-    @staticmethod
-    def _filtre(elements, p, champs):
-        for c in champs:
-            if c in p:
-                v = p[c]
-                elements = [e for e in elements if str(e.get(c)).lower() == v.lower()
-                            or (v.lower() == "true" and e.get(c) is True)
-                            or (v.lower() == "false" and e.get(c) is False)]
-        return elements
-
-    def _modele_public(self, m):
-        e = {k: v for k, v in m.items() if not k.startswith("_")}
-        if m["type"] == "job_template":
-            ids = self.d.jobs_par_modele.get(m["id"], [])
-            derniers = [self.d.jobs[i] for i in ids]
-        else:
-            ids = self.d.wjobs_par_wf.get(m["id"], [])
-            derniers = [self.d.wjobs[i] for i in ids]
-        if derniers:
-            j = derniers[-1]
-            e["status"] = j["status"]
-            e["last_job_run"] = j["finished"] or j["started"]
-            e["summary_fields"] = dict(e["summary_fields"])
-            e["summary_fields"]["last_job"] = {"id": j["id"], "status": j["status"], "finished": j["finished"]}
-        else:
-            e["status"] = "never updated"
-            e["last_job_run"] = None
-        return e
-
-    def _router(self, chemin, p):
-        d = self.d
-        m = re.fullmatch(r"([a-z_]+)/(?:(\d+)/(?:([a-z_]+)/)?)?", chemin)
-        if not m:
-            raise HttpError(404, message_http(404, chemin))
-        coll, ident, sous = m.group(1), m.group(2), m.group(3)
-        ident = int(ident) if ident else None
-        if coll == "me":
-            return self._page([d.utilisateurs[1]], chemin, p)
-        if coll in ("config", "ping"):
-            return {"version": self.version, "ha": False, "active_node": "aap-demo-1"}
-        if coll == "unified_job_templates" and ident is None:
-            types = (p.get("type") or "job_template,workflow_job_template").split(",")
-            elems = []
-            if "job_template" in types:
-                elems += [self._modele_public(x) for x in d.modeles.values()]
-            if "workflow_job_template" in types:
-                elems += [self._modele_public(x) for x in d.workflows.values()]
-            elems = self._cherche(elems, p.get("search"), ["name", "description"])
-            return self._page(self._trier(elems, p.get("order_by"), "name"), chemin, p)
-        if coll == "job_templates":
-            if ident is None:
-                elems = [self._modele_public(x) for x in d.modeles.values()]
-                elems = self._filtres_api(self._filtre(elems, p, ["project", "organization", "inventory", "survey_enabled"]), p)
-                return self._page(self._trier(elems, p.get("order_by"), "name"), chemin, p)
-            if ident not in d.modeles:
-                raise HttpError(404, message_http(404, ""))
-            if sous == "jobs":
-                elems = [d.jobs[i] for i in d.jobs_par_modele.get(ident, [])]
-                elems = self._filtre(elems, p, ["failed", "status"])
-                return self._page(self._trier(elems, p.get("order_by"), "-id"), chemin, p)
-            if sous is None:
-                return self._modele_public(d.modeles[ident])
-            if sous == "survey_spec":
-                spec = d.modeles[ident]["_enquete"]
-                return {"name": "", "description": "", "spec": spec} if spec else {}
-        if coll == "workflow_job_templates":
-            if ident is None:
-                elems = [self._modele_public(x) for x in d.workflows.values()]
-                elems = self._filtres_api(self._filtre(elems, p, ["organization", "survey_enabled"]), p)
-                return self._page(self._trier(elems, p.get("order_by"), "name"), chemin, p)
-            if ident not in d.workflows:
-                raise HttpError(404, message_http(404, ""))
-            if sous == "workflow_jobs":
-                elems = [d.wjobs[i] for i in d.wjobs_par_wf.get(ident, [])]
-                elems = self._filtre(elems, p, ["failed", "status"])
-                return self._page(self._trier(elems, p.get("order_by"), "-id"), chemin, p)
-            if sous is None:
-                return self._modele_public(d.workflows[ident])
-            if sous == "survey_spec":
-                spec = d.workflows[ident]["_enquete"]
-                return {"name": "", "description": "", "spec": spec} if spec else {}
-        if coll == "jobs" and ident is not None:
-            if ident not in d.jobs:
-                raise HttpError(404, message_http(404, ""))
-            if sous is None:
-                return d.jobs[ident]
-            if sous == "job_events":
-                return self._page(d.evenements_job(ident), chemin, p)
-        if coll == "project_updates" and ident is not None:
-            if ident not in d.majs:
-                raise HttpError(404, message_http(404, ""))
-            if sous is None:
-                return d.majs[ident]
-            if sous == "events":
-                return self._page(d.evenements_maj(ident), chemin, p)
-        if coll == "workflow_jobs" and ident is not None:
-            if ident not in d.wjobs:
-                raise HttpError(404, message_http(404, ""))
-            if sous is None:
-                return d.wjobs[ident]
-            if sous == "workflow_nodes":
-                return self._page(d.noeuds[ident], chemin, p)
-        if coll == "users":
-            if ident is None:
-                elems = self._cherche(list(d.utilisateurs.values()), p.get("search"),
-                                      ["username", "first_name", "last_name", "email"])
-                return self._page(self._trier(elems, p.get("order_by"), "username"), chemin, p)
-            if ident not in d.utilisateurs:
-                raise HttpError(404, message_http(404, ""))
-            if sous is None:
-                return d.utilisateurs[ident]
-            if sous == "roles":
-                elems = [d.roles[r] for r in sorted(d.user_roles[ident])]
-                return self._page(elems, chemin, p)
-            if sous == "teams":
-                tids = [d.roles[r]["summary_fields"]["resource_id"] for r in d.user_roles[ident]
-                        if d.roles[r]["summary_fields"]["resource_type"] == "team"]
-                elems = [d.equipes[t] for t in sorted(set(tids))]
-                return self._page(elems, chemin, p)
-            if sous == "organizations":
-                return self._page([], chemin, p)
-        if coll == "teams" and ident is not None:
-            if ident not in d.equipes:
-                raise HttpError(404, message_http(404, ""))
-            if sous is None:
-                return d.equipes[ident]
-            if sous == "roles":
-                elems = [d.roles[r] for r in sorted(d.team_roles[ident])]
-                return self._page(elems, chemin, p)
-        if coll == "projects":
-            if ident is None:
-                elems = self._filtres_api(self._filtre(list(d.projets.values()), p, ["organization"]), p)
-                elems = self._cherche(elems, p.get("search"), ["name", "scm_url", "scm_branch"])
-                return self._page(self._trier(elems, p.get("order_by"), "name"), chemin, p)
-            if ident not in d.projets:
-                raise HttpError(404, message_http(404, ""))
-            if sous is None:
-                return d.projets[ident]
-            if sous == "project_updates":
-                elems = [d.majs[i] for i in d.majs_par_projet.get(ident, [])]
-                return self._page(self._trier(elems, p.get("order_by"), "-id"), chemin, p)
-        if coll == "inventories" and ident is None:
-            elems = self._filtre(list(d.inventaires.values()), p, ["organization"])
-            return self._page(self._trier(elems, p.get("order_by"), "name"), chemin, p)
-        if coll == "credentials" and ident is None:
-            elems = self._filtre(list(d.identifiants.values()), p, ["organization"])
-            return self._page(self._trier(elems, p.get("order_by"), "name"), chemin, p)
-        if coll == "organizations" and ident is None:
-            return self._page(list(d.organisations.values()), chemin, p)
-        raise HttpError(404, message_http(404, "démo : %s non simulé" % chemin))
 
 
 # ======================================================================
@@ -4626,9 +3666,6 @@ class DialogueConnexion(QDialog):
         self.erreur.setWordWrap(True)
         lay.addWidget(self.erreur)
         bas = QHBoxLayout()
-        self.btn_demo = bouton("Ouvrir la démo", infobulle="Données de test, aucune connexion réseau")
-        self.btn_demo.clicked.connect(self._demo)
-        bas.addWidget(self.btn_demo)
         bas.addStretch(1)
         annuler = bouton("Quitter")
         annuler.clicked.connect(self.reject)
@@ -4657,10 +3694,6 @@ class DialogueConnexion(QDialog):
         if chemin:
             self.ca.setText(chemin_court(chemin))
 
-    def _demo(self):
-        self.api = DemoApi()
-        self.moi = self.api.get("me/")["results"][0]
-        self.accept()
 
     def _connecter(self):
         if self._occupe:
@@ -4687,7 +3720,6 @@ class DialogueConnexion(QDialog):
         api = AapApi(url, jeton, self.net)
         self._occupe = True
         self.btn_ok.setEnabled(False)
-        self.btn_demo.setEnabled(False)
         self.erreur.setStyleSheet("color:%s" % C["texte2"])
         self.erreur.setText("Connexion à %s…" % api.hote)
 
@@ -4701,7 +3733,6 @@ class DialogueConnexion(QDialog):
         def ko(e):
             self._occupe = False
             self.btn_ok.setEnabled(True)
-            self.btn_demo.setEnabled(True)
             self.erreur.setStyleSheet("")
             self.erreur.setText(message_erreur(e))
         lancer(api.detecter, ok, ko)
@@ -4760,9 +3791,6 @@ class FenetrePrincipale(QMainWindow):
             el.addWidget(b)
             self.boutons_vues.append(b)
         el.addStretch(1)
-        self.badge = etiquette("DÉMO", "badgeDemo")
-        self.badge.setToolTip("Données de test : aucune connexion à un vrai AAP")
-        el.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignVCenter)
         self.connexion = etiquette("", "sousTitre")
         el.addWidget(self.connexion)
         b_act = bouton("Actualiser", infobulle="Recharger la vue (F5)")
@@ -4844,7 +3872,6 @@ class FenetrePrincipale(QMainWindow):
 
     def _maj_connexion(self):
         api, moi = self.session.api, self.session.moi
-        self.badge.setVisible(api.demo)
         version = (" · AAP %s" % api.version) if api.version else ""
         self.connexion.setText("%s @ %s%s" % (moi.get("username", "?"), api.hote, version))
         self.statusBar().showMessage("Connecté à %s%s" % (api.hote, " (données de démonstration)" if api.demo else ""))
@@ -4854,13 +3881,8 @@ class FenetrePrincipale(QMainWindow):
             return
         self._reconnexion_en_cours = True
         try:
-            if self.session.api.demo:
-                QMessageBox.information(self, APP_NAME, "Mode démo : pas de jeton à changer. "
-                                                        "Utilisez « Déconnexion » pour vous connecter à un vrai AAP.")
-                return
             d = DialogueConnexion(self.config, self.net, self,
                                   reconnexion_msg=message or "Saisissez un nouveau jeton.")
-            d.btn_demo.hide()
             if d.exec() == QDialog.DialogCode.Accepted and d.api is not None and not d.api.demo:
                 self.session.api, self.session.moi = d.api, d.moi
                 self._maj_connexion()
@@ -4892,7 +3914,8 @@ def avertir_si_abime(parent):
     etat, msg = verifier_integrite()
     if etat in ("modifie", "illisible"):
         QMessageBox.warning(parent, APP_NAME, "%s\n\nRecopiez le fichier livré en entier, ou lancez\n"
-                                              "python3 aap_admin.py --tamponner\naprès une modification voulue." % msg)
+                                              "python3 %s --tamponner\naprès une modification voulue."
+                            % (msg, os.path.basename(os.path.abspath(__file__))))
 
 
 def main():
@@ -4908,13 +3931,10 @@ def main():
     app.setWindowIcon(icone("app"))
     config = Config()
     net = Network(config)
-    demo = "--demo" in sys.argv[1:]
     averti = False
     while True:
-        if demo:
-            api = DemoApi()
-            moi = api.get("me/")["results"][0]
-        else:
+        api = moi = None
+        if api is None:
             d = DialogueConnexion(config, net)
             if d.exec() != QDialog.DialogCode.Accepted or d.api is None:
                 return 0
@@ -4927,7 +3947,6 @@ def main():
         app.exec()
         if not fen.deconnexion_demandee:
             return 0
-        demo = False
         fen.deleteLater()
 
 
