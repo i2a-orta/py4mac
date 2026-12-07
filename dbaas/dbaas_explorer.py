@@ -32,12 +32,12 @@ la sélection (ou le bloc sous le curseur), Ctrl+Maj+Entrée exécute tout, Ctrl
 Python 3.9+, PySide6-Essentials (QtCore, QtGui, QtWidgets), bibliothèque standard et les pilotes ci-dessus.
 """
 
-EMPREINTE = "a6e4629bbd913a90"
-REPERES = "5978:5a58e527,a7c76dcc,9d3c4658,db78cada,4bfcbdea,780cf2e8,4852fb6f,f1b14d3a,59d24363,094bd4bf,bb43641c,531b2060,7b56beb4,d285c06c,fa5fac76,41057465,fcd275e5,3a93fde0,4b03af9b,5ae21006,d6d459ac,96721d65,de768aee,34b6769d"
+EMPREINTE = "e38409b7380c9e6c"
+REPERES = "6724:6da591f9,498e0d1c,b1775be1,099d3276,786266b7,554ad98d,2c083180,489c7b4a,b620531b,bcfb867c,491cc068,a681cfd2,068c63ed,a2713bc5,39e452e7,7db06851,7bfaa63c,9633a5c6,9eb48d90,955b3298,1a2fca7d,18fb0d8f,063c442b,79922791,5520e597,4b6e2e30,766bd4e4"
 
 APP_NAME = "DBaaS Explorer"
 ORG_NAME = "explorateur-maison"
-VERSION = "1.1"
+VERSION = "1.2"
 VERSION_DATE = "07/12/2026"
 
 import base64
@@ -460,7 +460,8 @@ class Config:
     DEFAUT = {"vaults": [], "caFile": "", "proxyMode": "auto", "proxy": "", "geometrie": "",
               "limiteLignes": 1000, "lireKv": True, "maxSecretsKv": 300, "filtreKv": "",
               "verifierTlsBases": True, "revoquerBaux": True, "masquerIndexSysteme": True,
-              "retourLigne": False, "separateur": "", "certificatsBases": {}}
+              "retourLigne": False, "separateur": "", "certificatsBases": {},
+              "nomsTlsBases": {}, "ibmCompte": ""}
 
     def __init__(self):
         self.dossier = dossier_config()
@@ -484,9 +485,10 @@ class Config:
                                 "ajoutes": [str(n) for n in (v.get("ajoutes") or []) if isinstance(n, str)],
                                 "derniere": str(v.get("derniere") or "")})
         self.data["vaults"] = propres[:MAX_ADRESSES]
-        # « hôte:port » -> chemin d'un fichier de certificats publics (jamais de clé privée)
-        self.data["certificatsBases"] = {str(k): v for k, v in (self.data.get("certificatsBases") or {}).items()
-                                         if isinstance(v, str) and v}
+        # « hôte:port » -> chemin d'un fichier de certificats publics (jamais de clé privée),
+        # et -> vrai nom du serveur quand Vault ne donne qu'une adresse IP
+        for cle in ("certificatsBases", "nomsTlsBases"):
+            self.data[cle] = {str(k): v for k, v in (self.data.get(cle) or {}).items() if isinstance(v, str) and v}
 
     def get(self, cle):
         return self.data.get(cle, self.DEFAUT.get(cle))
@@ -505,13 +507,23 @@ class Config:
                 return v
         return None
 
-    def retenir_adresse(self, url, namespace):
-        """Appelé seulement après une connexion réussie : l'adresse remonte en tête de liste."""
-        ancien = self.adresse(url) or {"ajoutes": []}
+    def retenir_adresse(self, url, namespace, en_tete=True):
+        """Appelé seulement après une connexion réussie : l'adresse remonte en tête de liste
+        (en_tete=False : Vault ajouté en plus, il garde sa place ou se range à la fin)."""
+        ancien = self.adresse(url)
+        maintenant = datetime.datetime.now().strftime("%d/%m/%Y %H:%M")
+        if not en_tete:
+            if ancien is not None:
+                ancien["derniere"] = maintenant
+                return
+            self.data["vaults"].append({"url": url, "namespace": namespace or "", "ajoutes": [], "derniere": maintenant})
+            del self.data["vaults"][MAX_ADRESSES:]
+            return
+        ancien = ancien or {"ajoutes": []}
         self.data["vaults"] = [v for v in self.data["vaults"] if v["url"] != url]
         self.data["vaults"].insert(0, {"url": url, "namespace": namespace or "",
                                        "ajoutes": list(ancien.get("ajoutes") or []),
-                                       "derniere": datetime.datetime.now().strftime("%d/%m/%Y %H:%M")})
+                                       "derniere": maintenant})
         del self.data["vaults"][MAX_ADRESSES:]
 
     def oublier_adresse(self, url):
@@ -868,6 +880,7 @@ class Base:
         self.srv = False                # mongodb+srv
         self.ca_pem = ""                # autorité(s) de la base trouvées dans Vault (certificats publics)
         self.ca_source = ""
+        self.vault = None               # Vault d'où vient la base (lecture des comptes, révocation)
         self.comptes = []
         self.details = {}               # métadonnées non secrètes (affichage)
         self.notes = []
@@ -911,6 +924,8 @@ class Base:
 class ResultatNs:
     def __init__(self, ns):
         self.ns = ns
+        self.vault = None               # Vault d'où vient le namespace
+        self.vid = ""                   # "" = Vault de la connexion, sinon adresse d'un autre Vault
         self.bases = []
         self.notes = []
         self.refuse = False
@@ -1474,10 +1489,11 @@ def base_depuis_config(ns, montage, nom, cfg):
 # Analyse d'un namespace
 # ----------------------------------------------------------------------
 
-def lister_namespaces(vault, maximum=300, profondeur=6):
+def lister_namespaces(vault, maximum=300, profondeur=6, depart=None):
     """Namespaces visibles sous le namespace de départ (Vault Enterprise). [départ] sinon."""
-    trouves, notes = [vault.ns_depart], []
-    pile = [(vault.ns_depart, 0)]
+    depart = vault.ns_depart if depart is None else norm_ns(depart)
+    trouves, notes = [depart], []
+    pile = [(depart, 0)]
     while pile and len(trouves) < maximum:
         ns, prof = pile.pop(0)
         try:
@@ -1730,6 +1746,224 @@ def obtenir_identifiants(vault, compte):
         compte.utilisateur = util
         return util, mdp, "", int(d.get("ttl") or 0)
     return util, mdp, r.get("lease_id") or "", int(r.get("lease_duration") or 0)
+
+
+# ======================================================================
+# IBM Cloud Databases : certificat d'autorité récupéré avec un code à usage unique
+# ======================================================================
+
+def est_adresse_ip(hote):
+    try:
+        socket.inet_pton(socket.AF_INET6 if ":" in (hote or "") else socket.AF_INET, (hote or "").strip("[]"))
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+SERVICES_IBM = {"postgres": ("postgresql",), "mongo": ("mongodb",), "elastic": ("elasticsearch", "opensearch")}
+
+
+class IbmCloud:
+    """Session IBM Cloud ouverte par code à usage unique (comme « ibmcloud login --sso »).
+    Lecture seule : jetons en mémoire, seuls des GET partent vers les API (plus l'échange du code).
+    Sert uniquement à lire le certificat d'autorité (public) d'une base IBM Cloud Databases."""
+    IAM = "https://iam.cloud.ibm.com"
+    COMPTES = "https://accounts.cloud.ibm.com"
+    RESSOURCES = "https://resource-controller.cloud.ibm.com"
+    DATABASES = "https://api.%s.databases.cloud.ibm.com"
+    PAGE_CODE = "https://iam.cloud.ibm.com/identity/passcode"
+    DOMAINE = ".cloud.ibm.com"
+
+    def __init__(self, net):
+        self.net = net
+        self._acces = ""
+        self._rafraichir = ""
+        self.expire = 0.0
+        self.compte = ""
+        self.liste_comptes = []
+
+    def ouverte(self):
+        return bool(self._acces) and time.time() < self.expire - 60
+
+    def _appel(self, methode, url, corps=None, form=None, bearer=True):
+        u = urllib.parse.urlsplit(url)
+        if u.scheme != "https" or not (u.hostname or "").endswith(self.DOMAINE):
+            raise ErreurOutil("Adresse IBM Cloud inattendue, refusée : %s" % url)
+        entetes = {"Accept": "application/json", "User-Agent": "%s/%s" % (APP_NAME.replace(" ", "-"), VERSION)}
+        donnees = None
+        if form is not None:
+            donnees = urllib.parse.urlencode(form).encode("utf-8")
+            entetes["Content-Type"] = "application/x-www-form-urlencoded"
+            entetes["Authorization"] = "Basic " + base64.b64encode(b"bx:bx").decode("ascii")
+        elif bearer:
+            entetes["Authorization"] = "Bearer " + self._acces
+        status, _h, brut = self.net.requete(methode, url, entetes, donnees)
+        try:
+            rep = json.loads(brut.decode("utf-8")) if brut else {}
+        except Exception:
+            rep = {}
+        if status == 200:
+            return rep
+        detail = ""
+        if isinstance(rep, dict):
+            detail = rep.get("errorMessage") or rep.get("message") or ""
+            if not detail and isinstance(rep.get("errors"), list) and rep["errors"]:
+                e0 = rep["errors"][0]
+                detail = e0.get("message", "") if isinstance(e0, dict) else str(e0)
+        raise HttpError(status, "IBM Cloud a répondu %d%s" % (status, (" : " + str(detail)) if detail else ""),
+                        str(detail))
+
+    def _jetons(self, rep):
+        self._acces = rep.get("access_token") or ""
+        self._rafraichir = rep.get("refresh_token") or self._rafraichir
+        self.expire = time.time() + int(rep.get("expires_in") or 3600)
+        if not self._acces:
+            raise ErreurOutil("IBM Cloud n'a pas renvoyé de jeton.")
+
+    def connecter(self, code):
+        """Échange le code à usage unique contre un jeton (le code ne sert qu'une fois)."""
+        code = (code or "").strip()
+        if not code:
+            raise ErreurOutil("Indiquez un code à usage unique.")
+        try:
+            rep = self._appel("POST", self.IAM + "/identity/token",
+                              form={"grant_type": "urn:ibm:params:oauth:grant-type:passcode",
+                                    "passcode": code, "response_type": "cloud_iam"})
+        except HttpError as e:
+            if e.status in (400, 401):
+                raise ErreurOutil("Code refusé par IBM Cloud (déjà utilisé ou expiré) : prenez-en un nouveau.")
+            raise
+        self.compte = ""
+        self._jetons(rep)
+
+    def comptes(self):
+        """[(guid, nom)] des comptes IBM Cloud accessibles."""
+        res, url = [], self.COMPTES + "/coe/v2/accounts"
+        for _page in range(10):
+            rep = self._appel("GET", url)
+            for r in rep.get("resources") or []:
+                guid = (r.get("metadata") or {}).get("guid") or ""
+                nom = (r.get("entity") or {}).get("name") or guid
+                if guid:
+                    res.append((guid, nom))
+            suivant = rep.get("next_url") or ""
+            if not suivant:
+                break
+            url = suivant if suivant.startswith("https://") else self.COMPTES + suivant
+        return res
+
+    def choisir_compte(self, guid):
+        if guid == self.compte:
+            return
+        rep = self._appel("POST", self.IAM + "/identity/token",
+                          form={"grant_type": "refresh_token", "refresh_token": self._rafraichir,
+                                "bss_account": guid})
+        self._jetons(rep)
+        self.compte = guid
+
+    def deploiements(self, moteur):
+        """Instances IBM Cloud Databases du moteur : [{nom, crn, guid, region}]."""
+        mots = SERVICES_IBM.get(moteur, ())
+        res, url = [], self.RESSOURCES + "/v2/resource_instances?type=service_instance&limit=100"
+        for _page in range(30):
+            rep = self._appel("GET", url)
+            for r in rep.get("resources") or []:
+                crn = r.get("crn") or ""
+                morceaux = crn.split(":")
+                service = morceaux[4] if len(morceaux) > 5 else ""
+                if service.startswith("databases-for-") and any(m in service for m in mots):
+                    res.append({"nom": r.get("name") or "?", "crn": crn, "guid": (r.get("guid") or "").lower(),
+                                "region": r.get("region_id") or morceaux[5], "service": service})
+            suivant = rep.get("next_url") or ""
+            if not suivant:
+                break
+            url = suivant if suivant.startswith("https://") else self.RESSOURCES + suivant
+        return res
+
+    def connexion(self, dep):
+        """Informations de connexion publiques et privées d'un déploiement : (hôtes, [pem])."""
+        hotes, pems, erreurs = [], [], []
+        racine = (self.DATABASES % dep["region"]) + "/v5/ibm/deployments/" + urllib.parse.quote(dep["crn"], safe="")
+        for type_point in ("public", "private"):
+            try:
+                rep = self._appel("GET", racine + "/users/database/admin/connections/" + type_point)
+            except HttpError as e:
+                erreurs.append(e)
+                continue
+            hotes.extend(_hotes_ibm(rep.get("connection") or rep))
+            for _c, p in certificats_du_secret(rep):
+                if p not in pems:
+                    pems.append(p)
+        if not pems and erreurs:
+            raise erreurs[0]
+        return hotes, pems
+
+    def trouver(self, base, deps, avancement=None):
+        """Déploiement qui sert la base : par le guid dans le nom d'hôte, sinon par l'hôte (ou le port quand
+        Vault ne donne qu'une adresse IP) lu dans ses informations de connexion. -> (dep, hôtes, pems) ou None."""
+        hote, port = (base.hotes[0] if base.hotes else ("", 0))
+        if not hote and base.url_es:
+            u = urllib.parse.urlsplit(base.url_es)
+            hote, port = u.hostname or "", u.port or 0
+        hote = (hote or "").lower()
+        premier = hote.split(".")[0]
+        for dep in deps:
+            if dep["guid"] and (premier == dep["guid"] or hote.startswith(dep["guid"])):
+                hotes, pems = self.connexion(dep)
+                return dep, hotes, pems
+        ip = est_adresse_ip(hote)
+        trouves = []
+        for k, dep in enumerate(deps[:60]):
+            if avancement:
+                avancement("Recherche de la base : %d/%d (%s)" % (k + 1, min(len(deps), 60), dep["nom"]))
+            try:
+                hotes, pems = self.connexion(dep)
+            except Exception:
+                continue
+            for h, p in hotes:
+                if (not ip and h.lower() == hote) or (ip and port and int(p) == int(port)):
+                    trouves.append((dep, hotes, pems))
+                    break
+        return trouves[0] if len(trouves) == 1 else None
+
+
+def _hotes_ibm(donnees, profondeur=0):
+    """(hôte, port) trouvés dans une réponse « connections » d'IBM Cloud Databases."""
+    res = []
+    if profondeur > 6:
+        return res
+    if isinstance(donnees, dict):
+        if donnees.get("hostname") and donnees.get("port"):
+            try:
+                res.append((str(donnees["hostname"]), int(donnees["port"])))
+            except (TypeError, ValueError):
+                pass
+        for v in donnees.values():
+            res.extend(_hotes_ibm(v, profondeur + 1))
+    elif isinstance(donnees, list):
+        for v in donnees[:50]:
+            res.extend(_hotes_ibm(v, profondeur + 1))
+    return res
+
+
+def enregistrer_certificat_base(config, base, pems, nom_hote=""):
+    """Range le certificat public dans le dossier des réglages et l'associe à la base (hôte:port).
+    Si Vault ne donne qu'une IP, retient le vrai nom du serveur pour vérifier le certificat."""
+    dossier = os.path.join(config.dossier, "certificats")
+    os.makedirs(dossier, mode=0o700, exist_ok=True)
+    cle = base.cle_certificat()
+    chemin = os.path.join(dossier, re.sub(r"[^\w.\-]+", "_", cle) + ".pem")
+    with open(chemin, "w", encoding="ascii") as f:
+        f.write("\n".join(pems) + "\n")
+    certs = dict(config.get("certificatsBases") or {})
+    certs[cle] = chemin
+    config.set("certificatsBases", certs)
+    if nom_hote:
+        noms = dict(config.get("nomsTlsBases") or {})
+        noms[cle] = nom_hote
+        config.set("nomsTlsBases", noms)
+    config.enregistrer()
+    return chemin
 
 
 # ======================================================================
@@ -2618,6 +2852,9 @@ def aide_tls(base, texte, reglages):
                       % chemin_court(reglages["certificatsBases"][base.cle_certificat()]))
     lignes.append("")
     lignes.append("Que faire :")
+    if base.moteur in SERVICES_IBM:
+        lignes.append("  • base IBM Cloud Databases : « Récupérer chez IBM Cloud… » lit le certificat avec un code à "
+                      "usage unique IBM (et le vrai nom du serveur si Vault ne donne qu'une adresse IP) ;")
     lignes.append("  • fiche de la base › « Certificat de la base… » : choisir le certificat d'autorité fourni par le "
                   "service (.pem, .crt ; IBM Cloud Databases : « ca_certificate_base64 » décodé) ;")
     lignes.append("  • ou, pour une autorité d'entreprise : fenêtre de connexion à Vault › Avancé › certificat ;")
@@ -2774,6 +3011,10 @@ class ConnecteurPostgres(ConnecteurSql):
             sslmode = "verify-full"
         kw["sslmode"] = sslmode
         self.tls = (demande, sslmode)
+        nom = (self.reglages.get("nomsTlsBases") or {}).get(self.base.cle_certificat()) or ""
+        if nom and len(self.base.hotes) == 1 and est_adresse_ip(self.base.hotes[0][0]):
+            # Vault donne l'IP, le certificat porte le nom : on se connecte à l'IP en vérifiant le nom
+            kw["host"], kw["hostaddr"] = nom, self.base.hotes[0][0]
         if sslmode in ("verify-full", "verify-ca"):
             ca = self.autorites()
             if ca:
@@ -3369,12 +3610,12 @@ if __name__ == "__main__":
         sys.exit(1)
 
 from PySide6.QtCore import (QAbstractTableModel, QModelIndex, QObject, QPointF, QRectF, QRunnable, Qt,
-                            QThreadPool, QTimer, Signal, Slot)
-from PySide6.QtGui import (QAction, QBrush, QColor, QFont, QFontDatabase, QFontMetrics, QIcon, QKeySequence,
+                            QThreadPool, QTimer, QUrl, Signal, Slot)
+from PySide6.QtGui import (QAction, QBrush, QColor, QDesktopServices, QFont, QFontDatabase, QFontMetrics, QIcon, QKeySequence,
                            QPainter, QPainterPath, QPalette, QPen, QPixmap, QPolygonF, QShortcut,
                            QSyntaxHighlighter, QTextCharFormat, QTextCursor)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog,
-                               QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
+                               QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
                                QSpinBox, QSplitter, QTabWidget, QTableView, QToolButton, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
@@ -4613,11 +4854,13 @@ class OngletConnexion(QWidget):
 # ======================================================================
 
 ROLE_OBJET = Qt.ItemDataRole.UserRole + 3
+ROLE_VAULT = Qt.ItemDataRole.UserRole + 4
 
 
 class PanneauInventaire(QWidget):
     selection = Signal(object)
     connexionDemandee = Signal(object, object)
+    retraitVault = Signal(str)
 
     def __init__(self, config):
         QWidget.__init__(self)
@@ -4651,46 +4894,75 @@ class PanneauInventaire(QWidget):
         self.arbre.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.arbre.customContextMenuRequested.connect(self._menu)
         lay.addWidget(self.arbre, 1)
+        self.items_vault = {}
         self.items_ns = {}
         self.resultats = {}
 
     def vider(self):
         self.arbre.clear()
         self.items_ns = {}
+        self.items_vault = {}
         self.resultats = {}
 
-    def _item_ns(self, ns):
-        if ns in self.items_ns:
-            return self.items_ns[ns]
+    def _item_vault(self, vid):
+        """Nœud de tête d'un autre Vault que celui de la connexion (vid = son adresse)."""
+        if vid in self.items_vault:
+            return self.items_vault[vid]
+        it = QTreeWidgetItem(["Vault %s" % urllib.parse.urlsplit(vid).netloc, "autre Vault", ""])
+        it.setIcon(0, icone("cle", C["accent"], 16))
+        it.setData(0, ROLE_OBJET, ("vault", vid))
+        it.setData(0, ROLE_VAULT, vid)
+        it.setToolTip(0, "%s\nJeton en mémoire seulement" % vid)
+        f = it.font(0)
+        f.setBold(True)
+        it.setFont(0, f)
+        self.arbre.addTopLevelItem(it)
+        it.setExpanded(True)
+        self.items_vault[vid] = it
+        return it
+
+    def _item_ns(self, ns, vid=""):
+        if (vid, ns) in self.items_ns:
+            return self.items_ns[(vid, ns)]
         parent_ns = "/".join(ns.split("/")[:-1]) if "/" in ns else None
         it = QTreeWidgetItem([ns.split("/")[-1] if ns else "(racine)", "", ""])
         it.setIcon(0, icone("ns", C["ambre"], 16))
         it.setData(0, ROLE_OBJET, ("ns", ns))
-        it.setToolTip(0, "Namespace %s" % nom_ns(ns))
+        it.setData(0, ROLE_VAULT, vid)
+        it.setToolTip(0, "Namespace %s%s" % (nom_ns(ns), ("\nVault %s" % vid) if vid else ""))
         f = it.font(0)
         f.setBold(True)
         it.setFont(0, f)
-        parent = self.items_ns.get(parent_ns) if parent_ns is not None else None
-        if parent_ns is not None and parent is None and parent_ns in self.items_ns:
-            parent = self.items_ns[parent_ns]
+        parent = self.items_ns.get((vid, parent_ns)) if parent_ns is not None else None
+        if parent is None and vid:
+            parent = self._item_vault(vid)
         if parent is not None:
             parent.addChild(it)
         else:
             self.arbre.addTopLevelItem(it)
-        self.items_ns[ns] = it
+        self.items_ns[(vid, ns)] = it
         return it
 
-    def preparer(self, namespaces):
+    def preparer(self, namespaces, vid=""):
         for ns in namespaces:
-            it = self._item_ns(ns)
+            it = self._item_ns(ns, vid)
             it.setText(1, "analyse…")
             it.setIcon(1, icone("sablier", C["texte3"], 14))
         for it in self.items_ns.values():
             it.setExpanded(True)
 
+    def retirer_vault(self, vid):
+        it = self.items_vault.pop(vid, None)
+        if it is not None:
+            self.arbre.takeTopLevelItem(self.arbre.indexOfTopLevelItem(it))
+        for cle in [k for k in self.items_ns if k[0] == vid]:
+            del self.items_ns[cle]
+        for cle in [k for k in self.resultats if k[0] == vid]:
+            del self.resultats[cle]
+
     def remplir(self, res):
-        self.resultats[res.ns] = res
-        it = self._item_ns(res.ns)
+        self.resultats[(res.vid, res.ns)] = res
+        it = self._item_ns(res.ns, res.vid)
         for k in reversed(range(it.childCount())):
             enfant = it.child(k)
             if (enfant.data(0, ROLE_OBJET) or ("",))[0] != "ns":
@@ -4756,17 +5028,22 @@ class PanneauInventaire(QWidget):
             elif genre == "ns":
                 propre = bool(mots) and not moteur and all(m in (obj or "(racine)").lower() for m in mots)
                 visible = visible_enfant or propre or (not mots and not moteur)
+            elif genre == "vault":
+                visible = visible_enfant or (not mots and not moteur)
             else:
                 visible = True
             it.setHidden(not visible)
-            if mots and visible and genre in ("ns",):
+            if mots and visible and genre in ("ns", "vault"):
                 it.setExpanded(True)
             return visible
         for k in range(self.arbre.topLevelItemCount()):
             visite(self.arbre.topLevelItem(k))
 
     def _courant(self, it, _avant):
-        self.selection.emit(it.data(0, ROLE_OBJET) if it else None)
+        objet = it.data(0, ROLE_OBJET) if it else None
+        if objet and objet[0] in ("ns", "vault"):
+            objet = ("ns", objet[1] if objet[0] == "ns" else None, it.data(0, ROLE_VAULT) or "")
+        self.selection.emit(objet)
 
     def _double_clic(self, it, _col):
         genre, obj = it.data(0, ROLE_OBJET) or ("", None)
@@ -4810,6 +5087,11 @@ class PanneauInventaire(QWidget):
         elif genre == "ns":
             a = m.addAction("Copier le nom du namespace")
             a.triggered.connect(lambda: copier_texte(obj or ""))
+        elif genre == "vault":
+            a = m.addAction("Copier l'adresse")
+            a.triggered.connect(lambda: copier_texte(obj))
+            a = m.addAction("Retirer ce Vault de l'inventaire")
+            a.triggered.connect(lambda: self.retraitVault.emit(obj))
         m.exec(self.arbre.viewport().mapToGlobal(pos))
 
 
@@ -4838,16 +5120,20 @@ class FicheBase(QScrollArea):
         self.setWidget(w)
         return lay
 
-    def vue_ensemble(self, ns=None):
+    def vue_ensemble(self, ns=None, vid=""):
         self.base = None
         lay = self._nouveau_contenu()
         panneau = self.fen.inventaire
         resultats = panneau.resultats if panneau else {}
+        autre = (" · Vault %s" % urllib.parse.urlsplit(vid).netloc) if vid else ""
         if ns is not None:
-            lay.addWidget(etiquette("Namespace %s" % nom_ns(ns), "titreFiche"))
-            choisis = [r for k, r in resultats.items() if k == ns or k.startswith(ns + "/") or ns == ""]
+            lay.addWidget(etiquette("Namespace %s%s" % (nom_ns(ns), autre), "titreFiche"))
+            choisis = [r for (v, k), r in resultats.items() if v == vid and (k == ns or k.startswith(ns + "/"))]
             if ns == "":
-                choisis = [resultats[ns]] if ns in resultats else []
+                choisis = [resultats[(vid, ns)]] if (vid, ns) in resultats else []
+        elif vid:
+            lay.addWidget(etiquette("Vault %s" % urllib.parse.urlsplit(vid).netloc, "titreFiche"))
+            choisis = [r for (v, _k), r in resultats.items() if v == vid]
         else:
             lay.addWidget(etiquette("Inventaire de Vault", "titreFiche"))
             choisis = list(resultats.values())
@@ -4909,11 +5195,16 @@ class FicheBase(QScrollArea):
         if base.ca_pem:
             sources.append(base.ca_source)
         if manuel:
-            sources.append("fichier %s" % chemin_court(manuel))
+            sources.append("fichier %s" % os.path.basename(manuel))
         morceaux.append("autorités : " + " + ".join(sources))
+        nom = (config.get("nomsTlsBases") or {}).get(cle) or ""
+        if nom:
+            morceaux.append("nom vérifié : %s" % nom)
         h = QHBoxLayout()
         v = etiquette(" · ".join(morceaux), "valeur", selectionnable=True)
         v.setWordWrap(True)
+        if manuel:
+            v.setToolTip(chemin_court(manuel))
         h.addWidget(v, 1)
         b = bouton("Certificat de la base…", plat=True,
                    infobulle="Certificat d'autorité (public) fourni par le service DBaaS pour %s.\n"
@@ -4921,6 +5212,12 @@ class FicheBase(QScrollArea):
         b.clicked.connect(lambda: self._choisir_certificat(base))
         b.setEnabled(bool(cle))
         h.addWidget(b)
+        if base.moteur in SERVICES_IBM and not getattr(base.vault or self.fen.vault, "demo", False):
+            bi = bouton("Depuis IBM Cloud…", plat=True,
+                        infobulle="Base IBM Cloud Databases : lire son certificat d'autorité avec un code à usage unique")
+            bi.clicked.connect(lambda: self.fen.certificat_ibm(base))
+            bi.setEnabled(bool(cle))
+            h.addWidget(bi)
         if manuel:
             r = bouton("Retirer", plat=True, infobulle="Ne plus utiliser %s pour cette base" % chemin_court(manuel))
             r.clicked.connect(lambda: self._retirer_certificat(base))
@@ -4953,6 +5250,9 @@ class FicheBase(QScrollArea):
         certs = dict(config.get("certificatsBases") or {})
         certs.pop(base.cle_certificat(), None)
         config.set("certificatsBases", certs)
+        noms = dict(config.get("nomsTlsBases") or {})
+        noms.pop(base.cle_certificat(), None)
+        config.set("nomsTlsBases", noms)
         config.enregistrer()
         self.afficher(base, self.compte)
 
@@ -4990,6 +5290,8 @@ class FicheBase(QScrollArea):
                 b.clicked.connect(lambda: copier_texte(copiable() if callable(copiable) else copiable, secret))
                 h.addWidget(b)
             return h
+        if base.vault is not None and base.vault is not self.fen.vault:
+            form.addRow("Vault", ligne(base.vault.base, base.vault.base))
         form.addRow("Chemin Vault", ligne(base.chemin_vault(), base.chemin_vault()))
         if base.hotes:
             form.addRow("Hôte(s)", ligne(base.hotes_texte()))
@@ -5117,7 +5419,7 @@ class FicheBase(QScrollArea):
         if c is None:
             return
         self.erreur.setText("")
-        vault = self.fen.vault
+        vault = c.base.vault if (c.base is not None and c.base.vault is not None) else self.fen.vault
 
         def ok(r):
             fonction(r[0], r[1])
@@ -5369,6 +5671,373 @@ class DialogueConnexion(QDialog):
         lancer(vault.jeton, ok, ko)
 
 
+class DialogueNamespace(QDialog):
+    """Namespace à ajouter à l'inventaire : du Vault de la connexion, ou d'un autre Vault (avec son jeton,
+    en mémoire seulement). L'adresse d'un autre Vault est retenue après une connexion réussie."""
+    ACTUEL = "__actuel__"
+
+    def __init__(self, fen):
+        QDialog.__init__(self, fen)
+        self.fen = fen
+        self.vault_choisi = None
+        self.nom = ""
+        self.sous = False
+        self._occupe = False
+        self.setWindowTitle("%s - ajouter un namespace" % APP_NAME)
+        self.setMinimumWidth(620)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 20, 22, 16)
+        lay.setSpacing(10)
+        form = QFormLayout()
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        form.setVerticalSpacing(10)
+        self.url = QComboBox()
+        self.url.setEditable(True)
+        self.url.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.url.addItem("Vault de la connexion : %s" % fen.vault.hote, self.ACTUEL)
+        vus = {getattr(fen.vault, "base", "")}
+        for url in fen.autres_vaults:
+            self.url.addItem("%s (jeton déjà saisi)" % url, url)
+            vus.add(url)
+        for v in fen.config.adresses():
+            if v["url"] not in vus:
+                self.url.addItem(v["url"], v["url"])
+                vus.add(v["url"])
+        self.url.lineEdit().setPlaceholderText("https://autre-vault.exemple.fr:8200")
+        self.url.currentIndexChanged.connect(lambda _i: self._maj())
+        self.url.editTextChanged.connect(lambda _t: self._maj())
+        form.addRow("Vault", self.url)
+        self.ns = QLineEdit()
+        self.ns.setPlaceholderText("chemin complet, ex. equipe-a/projet (vide = racine)")
+        form.addRow("Namespace", self.ns)
+        self.sous_ns = QCheckBox("Analyser aussi ses sous-namespaces")
+        form.addRow("", self.sous_ns)
+        self.lbl_jeton = etiquette("Jeton")
+        self.bloc_jeton = QWidget()
+        lj = QHBoxLayout(self.bloc_jeton)
+        lj.setContentsMargins(0, 0, 0, 0)
+        self.jeton = QLineEdit()
+        self.jeton.setEchoMode(QLineEdit.EchoMode.Password)
+        self.jeton.setPlaceholderText("jeton de cet autre Vault (en mémoire seulement)")
+        lj.addWidget(self.jeton, 1)
+        form.addRow(self.lbl_jeton, self.bloc_jeton)
+        lay.addLayout(form)
+        aide = etiquette("Un autre Vault garde son propre jeton, en mémoire seulement ; ses namespaces apparaissent "
+                         "sous son nom dans l'inventaire et ses comptes sont lus dans ce Vault-là.", "discret")
+        aide.setWordWrap(True)
+        lay.addWidget(aide)
+        self.erreur = etiquette("", "erreur")
+        self.erreur.setWordWrap(True)
+        self.erreur.setTextFormat(Qt.TextFormat.PlainText)
+        lay.addWidget(self.erreur)
+        bas = QHBoxLayout()
+        bas.addStretch(1)
+        annuler = bouton("Annuler")
+        annuler.clicked.connect(self.reject)
+        bas.addWidget(annuler)
+        self.btn_ok = bouton("Ajouter", accent=True)
+        self.btn_ok.setDefault(True)
+        self.btn_ok.clicked.connect(self._valider)
+        bas.addWidget(self.btn_ok)
+        lay.addLayout(bas)
+        self._maj()
+        self.ns.setFocus()
+
+    def _adresse(self):
+        """ACTUEL, adresse d'un Vault déjà ouvert, ou adresse normalisée d'un nouveau Vault."""
+        i = self.url.currentIndex()
+        if i >= 0 and self.url.currentText() == self.url.itemText(i):
+            data = self.url.itemData(i)
+        else:
+            data = normaliser_url_vault(self.url.currentText())
+        if data and data == getattr(self.fen.vault, "base", None):
+            return self.ACTUEL
+        return data or ""
+
+    def _maj(self):
+        a = self._adresse()
+        nouveau = bool(a) and a != self.ACTUEL and a not in self.fen.autres_vaults
+        self.lbl_jeton.setVisible(nouveau)
+        self.bloc_jeton.setVisible(nouveau)
+        if nouveau:
+            v = self.fen.config.adresse(a)
+            if v and not self.ns.text().strip():
+                self.ns.setText(v.get("namespace") or "")
+
+    def _valider(self):
+        if self._occupe:
+            return
+        a = self._adresse()
+        self.nom = norm_ns(self.ns.text())
+        self.sous = self.sous_ns.isChecked()
+        if not a:
+            self.erreur.setText("Indiquez l'adresse du Vault.")
+            return
+        if a == self.ACTUEL:
+            if not self.nom and not self.sous:
+                self.erreur.setText("Indiquez le namespace à ajouter.")
+                return
+            self.vault_choisi = None
+            self.accept()
+            return
+        if a in self.fen.autres_vaults:
+            self.vault_choisi = self.fen.autres_vaults[a]["vault"]
+            self.accept()
+            return
+        jeton = self.jeton.text().strip()
+        if not jeton:
+            self.erreur.setText("Indiquez le jeton de ce Vault.")
+            return
+        if a.startswith("http://"):
+            rep = QMessageBox.question(self, APP_NAME, "L'adresse est en http : le jeton et les mots de passe lus "
+                                                       "circuleront en clair sur le réseau. Continuer ?",
+                                       QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                       QMessageBox.StandardButton.No)
+            if rep != QMessageBox.StandardButton.Yes:
+                return
+        vault = VaultApi(a, jeton, self.nom, self.fen.net)
+        self._occupe = True
+        self.btn_ok.setEnabled(False)
+        self.erreur.setStyleSheet("color:%s" % C["texte2"])
+        self.erreur.setText("Connexion à %s…" % vault.hote)
+
+        def ok(info):
+            self._occupe = False
+            vault.info_jeton = info
+            self.vault_choisi = vault
+            self.fen.config.retenir_adresse(a, self.nom, en_tete=False)
+            self.fen.config.enregistrer()
+            self.accept()
+
+        def ko(e):
+            self._occupe = False
+            self.btn_ok.setEnabled(True)
+            self.erreur.setStyleSheet("")
+            msg = message_erreur(e)
+            if isinstance(e, HttpError) and e.status == 403:
+                msg = ("Jeton refusé par ce Vault (403) : jeton invalide ou expiré, ou namespace incorrect.\n"
+                       + (e.detail or ""))
+            self.erreur.setText(msg.strip())
+        lancer(vault.jeton, ok, ko)
+
+
+class DialogueIbm(QDialog):
+    """Lit le certificat d'autorité (public) d'une base IBM Cloud Databases avec un code à usage unique.
+    Le code et la session IBM restent en mémoire ; seul le certificat est enregistré."""
+
+    def __init__(self, fen, base):
+        QDialog.__init__(self, fen)
+        self.fen = fen
+        self.base = base
+        self.ibm = fen.ibm
+        self.chemin = ""
+        self._occupe = False
+        self._etape = "code"
+        self.setWindowTitle("%s - certificat IBM Cloud" % APP_NAME)
+        self.setMinimumWidth(660)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 20, 22, 16)
+        lay.setSpacing(10)
+        lay.addWidget(etiquette("Certificat de %s" % base.nom, "section"))
+        t = etiquette("Le certificat d'autorité de cette base (%s) est publié par IBM Cloud Databases. L'outil peut "
+                      "le lire pour vous avec un code à usage unique IBM Cloud, comme « ibmcloud login --sso ». "
+                      "Le code et la session restent en mémoire ; seul le certificat, public, est enregistré. "
+                      "Rien n'est modifié chez IBM." % (base.cle_certificat() or base.nom), "discret")
+        t.setWordWrap(True)
+        lay.addWidget(t)
+        self.bloc_code = QWidget()
+        lc = QHBoxLayout(self.bloc_code)
+        lc.setContentsMargins(0, 0, 0, 0)
+        lc.addWidget(etiquette("Code à usage unique"))
+        self.code = QLineEdit()
+        self.code.setEchoMode(QLineEdit.EchoMode.Password)
+        self.code.setPlaceholderText("collez le code obtenu sur la page IBM Cloud")
+        lc.addWidget(self.code, 1)
+        b = bouton("Obtenir un code…", infobulle=IbmCloud.PAGE_CODE)
+        b.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(IbmCloud.PAGE_CODE)))
+        lc.addWidget(b)
+        lay.addWidget(self.bloc_code)
+        self.bloc_compte = QWidget()
+        lk = QHBoxLayout(self.bloc_compte)
+        lk.setContentsMargins(0, 0, 0, 0)
+        lk.addWidget(etiquette("Compte IBM Cloud"))
+        self.compte = QComboBox()
+        lk.addWidget(self.compte, 1)
+        lay.addWidget(self.bloc_compte)
+        self.bloc_compte.hide()
+        self.liste = QTreeWidget()
+        self.liste.setRootIsDecorated(False)
+        self.liste.setHeaderLabels(["Base IBM Cloud Databases", "Région", "Service"])
+        self.liste.setColumnWidth(0, 300)
+        self.liste.setMinimumHeight(180)
+        self.liste.itemDoubleClicked.connect(lambda _it, _c: self._suivant())
+        lay.addWidget(self.liste)
+        self.liste.hide()
+        self.etat = etiquette("", "discret")
+        self.etat.setWordWrap(True)
+        self.etat.setTextFormat(Qt.TextFormat.PlainText)
+        lay.addWidget(self.etat)
+        bas = QHBoxLayout()
+        bas.addStretch(1)
+        annuler = bouton("Annuler")
+        annuler.clicked.connect(self.reject)
+        bas.addWidget(annuler)
+        self.btn_ok = bouton("Récupérer le certificat", accent=True)
+        self.btn_ok.setDefault(True)
+        self.btn_ok.clicked.connect(self._suivant)
+        bas.addWidget(self.btn_ok)
+        lay.addLayout(bas)
+        if self.ibm.ouverte():
+            self.bloc_code.hide()
+            self.etat.setText("Session IBM Cloud déjà ouverte : pas besoin de nouveau code.")
+            QTimer.singleShot(0, self._suivant)
+        else:
+            self.code.setFocus()
+
+    def _travail(self, texte, fonction, ok):
+        self._occupe = True
+        self.btn_ok.setEnabled(False)
+        self.etat.setStyleSheet("")
+        self.etat.setText(texte)
+        QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
+
+        def fini(r):
+            QApplication.restoreOverrideCursor()
+            self._occupe = False
+            self.btn_ok.setEnabled(True)
+            ok(r)
+
+        def ko(e):
+            QApplication.restoreOverrideCursor()
+            self._occupe = False
+            self.btn_ok.setEnabled(True)
+            self._erreur(e)
+        lancer(fonction, fini, ko)
+
+    def _erreur(self, e):
+        msg = message_erreur(e)
+        if isinstance(e, HttpError) and e.status == 401:
+            self.ibm._acces = ""
+            self._etape = "code"
+            self.bloc_code.show()
+            self.code.clear()
+            self.code.setFocus()
+            msg = "Session IBM Cloud expirée : prenez un nouveau code."
+        elif isinstance(e, HttpError) and e.status == 403:
+            msg = ("IBM Cloud refuse (403) : votre compte n'a pas le droit de lire les informations de connexion de "
+                   "cette base. Demandez son certificat d'autorité (public) à l'équipe qui la gère, puis choisissez-le "
+                   "avec « Certificat de la base… ».\n" + (e.detail or ""))
+        elif self._etape == "code":
+            self.code.clear()
+        self.etat.setStyleSheet("color:%s" % C["err"])
+        self.etat.setText(msg.strip())
+
+    def _suivant(self):
+        if self._occupe:
+            return
+        if self._etape == "code" and not self.ibm.ouverte():
+            code = self.code.text().strip()
+            if not code:
+                self.etat.setText("Collez le code à usage unique (bouton « Obtenir un code… »).")
+                return
+            self.code.clear()
+            ibm = self.ibm
+
+            def connexion():
+                ibm.connecter(code)
+                ibm.liste_comptes = ibm.comptes()
+                return ibm.liste_comptes
+            self._travail("Ouverture de la session IBM Cloud…", connexion, self._comptes)
+        elif self._etape in ("code", "compte"):
+            if self._etape == "code":
+                self._comptes(getattr(self.ibm, "liste_comptes", None) or [])
+                return
+            guid = self.compte.currentData()
+            if guid:
+                self._chercher(guid)
+        elif self._etape == "liste":
+            it = self.liste.currentItem()
+            if it is None:
+                self.etat.setText("Choisissez la base dans la liste.")
+                return
+            dep = it.data(0, ROLE_OBJET)
+            ibm = self.ibm
+            self._travail("Lecture du certificat de %s…" % dep["nom"], lambda: (dep,) + ibm.connexion(dep), self._finir)
+
+    def _comptes(self, comptes):
+        self.bloc_code.hide()
+        if not comptes:
+            self.etat.setText("Aucun compte IBM Cloud accessible avec cette session.")
+            return
+        self.compte.clear()
+        for guid, nom in comptes:
+            self.compte.addItem(nom, guid)
+        i = self.compte.findData(self.fen.config.get("ibmCompte") or "")
+        self.compte.setCurrentIndex(max(0, i))
+        self._etape = "compte"
+        if len(comptes) == 1:
+            self._chercher(comptes[0][0])
+            return
+        self.bloc_compte.show()
+        self.etat.setStyleSheet("")
+        self.etat.setText("Choisissez le compte IBM Cloud où se trouve la base, puis « Récupérer le certificat ».")
+
+    def _chercher(self, guid):
+        ibm, base = self.ibm, self.base
+
+        def travail():
+            ibm.choisir_compte(guid)
+            deps = ibm.deploiements(base.moteur)
+            return deps, (ibm.trouver(base, deps) if deps else None)
+
+        def ok(r):
+            self.fen.config.set("ibmCompte", guid)
+            self.fen.config.enregistrer()
+            deps, trouve = r
+            if trouve:
+                self._finir(trouve)
+                return
+            if not deps:
+                self.etat.setStyleSheet("color:%s" % C["err"])
+                self.etat.setText("Aucune base %s IBM Cloud Databases visible dans ce compte. Choisissez un autre "
+                                  "compte si vous en avez plusieurs." % base.libelle_moteur)
+                self.bloc_compte.setVisible(self.compte.count() > 1)
+                return
+            self.liste.clear()
+            for d in sorted(deps, key=lambda x: x["nom"].lower()):
+                it = QTreeWidgetItem([d["nom"], d["region"], d["service"]])
+                it.setData(0, ROLE_OBJET, d)
+                self.liste.addTopLevelItem(it)
+            self.liste.setCurrentItem(self.liste.topLevelItem(0))
+            self.liste.show()
+            self.bloc_compte.hide()
+            self._etape = "liste"
+            self.etat.setStyleSheet("")
+            self.etat.setText("La base n'a pas été reconnue automatiquement (%s). Choisissez-la dans la liste."
+                              % (base.hotes_texte() or base.url_es))
+        self._travail("Recherche de la base dans le compte IBM Cloud (peut prendre une minute)…", travail, ok)
+
+    def _finir(self, r):
+        dep, hotes, pems = r
+        if not pems:
+            self.etat.setStyleSheet("color:%s" % C["err"])
+            self.etat.setText("IBM Cloud n'a pas renvoyé de certificat pour %s." % dep["nom"])
+            return
+        nom_hote = ""
+        h0, p0 = self.base.hotes[0] if self.base.hotes else ("", 0)
+        if est_adresse_ip(h0):
+            choix = [h for h, p in hotes if p0 and int(p) == int(p0)] or [h for h, _p in hotes]
+            nom_hote = choix[0] if choix else ""
+        try:
+            self.chemin = enregistrer_certificat_base(self.fen.config, self.base, pems, nom_hote)
+        except OSError as e:
+            self.etat.setStyleSheet("color:%s" % C["err"])
+            self.etat.setText("Impossible d'enregistrer le certificat : %s" % e)
+            return
+        self.nom_base_ibm = dep["nom"]
+        self.accept()
+
+
 class DialogueParametres(QDialog):
     def __init__(self, config, parent=None):
         QDialog.__init__(self, parent)
@@ -5489,6 +6158,8 @@ class FenetrePrincipale(QMainWindow):
         self.config = config
         self.net = net
         self.vault = vault
+        self.autres_vaults = {}         # adresse -> VaultApi (jeton en mémoire) des namespaces d'autres Vault
+        self.ibm = IbmCloud(net)
         self.deconnexion_demandee = False
         self._generation = 0
         self._file = []
@@ -5546,9 +6217,11 @@ class FenetrePrincipale(QMainWindow):
         self.inventaire = PanneauInventaire(config)
         self.inventaire.selection.connect(self._selection)
         self.inventaire.connexionDemandee.connect(self.connecter)
+        self.inventaire.retraitVault.connect(self.retirer_vault)
         gl.addWidget(self.inventaire, 1)
         bas_g = QHBoxLayout()
-        b = bouton("Ajouter un namespace…", plat=True, infobulle="Quand la liste des namespaces est refusée par Vault")
+        b = bouton("Ajouter un namespace…", plat=True,
+                   infobulle="Namespace de ce Vault (quand la liste est refusée) ou d'un autre Vault")
         b.clicked.connect(self.ajouter_namespace)
         bas_g.addWidget(b)
         bas_g.addStretch(1)
@@ -5626,7 +6299,8 @@ class FenetrePrincipale(QMainWindow):
         if ttl:
             jeton = " · jeton valide encore %s" % duree_lisible(ttl)
         ns = (" · namespace de départ %s" % self.vault.ns_depart) if self.vault.ns_depart else ""
-        self.lbl_vault.setText("Vault %s%s%s" % (self.vault.hote, ns, jeton))
+        autres = (" · + %d autre(s) Vault" % len(self.autres_vaults)) if self.autres_vaults else ""
+        self.lbl_vault.setText("Vault %s%s%s%s" % (self.vault.hote, ns, jeton, autres))
 
     # --- analyse de Vault ---
     def reglages_analyse(self):
@@ -5653,8 +6327,11 @@ class FenetrePrincipale(QMainWindow):
                     namespaces.append(n)
             self._notes_ns = notes
             self.inventaire.preparer(namespaces)
-            self._file = list(namespaces)
-            self._total = len(namespaces)
+            self._file = [(vault, "", n) for n in namespaces]
+            for url, autre in self.autres_vaults.items():
+                self.inventaire.preparer(autre["namespaces"], url)
+                self._file += [(autre["vault"], url, n) for n in autre["namespaces"]]
+            self._total = len(self._file)
             self._faits = 0
             self._suivants(gen)
 
@@ -5669,8 +6346,15 @@ class FenetrePrincipale(QMainWindow):
     def _suivants(self, gen):
         reglages = self.reglages_analyse()
         while self._file and self._en_cours < ANALYSES_PARALLELES:
-            ns = self._file.pop(0)
+            vault, vid, ns = self._file.pop(0)
             self._en_cours += 1
+
+            def analyse(vault=vault, vid=vid, ns=ns):
+                r = analyser_namespace(vault, ns, reglages)
+                r.vault, r.vid = vault, vid
+                for b in r.bases:
+                    b.vault = vault
+                return r
 
             def ok(res, gen=gen):
                 if gen != self._generation:
@@ -5681,18 +6365,19 @@ class FenetrePrincipale(QMainWindow):
                 self._avancement()
                 self._suivants(gen)
 
-            def ko(e, ns=ns, gen=gen):
+            def ko(e, ns=ns, gen=gen, vault=vault, vid=vid):
                 if gen != self._generation:
                     return
                 self._en_cours -= 1
                 self._faits += 1
                 res = ResultatNs(ns)
+                res.vault, res.vid = vault, vid
                 res.refuse = isinstance(e, HttpError) and e.status == 403
                 res.notes.append(message_erreur(e).split("\n")[0])
                 self.inventaire.remplir(res)
                 self._avancement()
                 self._suivants(gen)
-            lancer(lambda ns=ns: analyser_namespace(self.vault, ns, reglages), ok, ko)
+            lancer(analyse, ok, ko)
 
     def _avancement(self):
         bases = self.inventaire.toutes_les_bases()
@@ -5710,25 +6395,64 @@ class FenetrePrincipale(QMainWindow):
             self.fiche.vue_ensemble()
 
     def ajouter_namespace(self):
-        nom, ok = QInputDialog.getText(self, APP_NAME, "Namespace à analyser (chemin complet, ex. equipe-a/projet) :")
-        nom = norm_ns(nom) if ok else ""
-        if not nom:
+        d = DialogueNamespace(self)
+        if d.exec() != QDialog.DialogCode.Accepted:
             return
-        if not self.vault.demo:
-            self.config.ajouter_namespace(getattr(self.vault, "base", ""), nom)
+        vault, nom, sous = d.vault_choisi or self.vault, d.nom, d.sous
+        principal = vault is self.vault
+        url = getattr(vault, "base", "")
+        vid = "" if principal else url
+        if not principal:
+            autre = self.autres_vaults.setdefault(url, {"vault": vault, "namespaces": []})
+            autre["vault"] = vault
+            self._maj_entete()
+        if url and not vault.demo:
+            self.config.ajouter_namespace(url, nom)
             self.config.enregistrer()
-        if nom in self.inventaire.items_ns and nom in self.inventaire.resultats:
+        gen = self._generation
+
+        def ajouter(namespaces):
+            if gen != self._generation:
+                return
+            nouveaux = [n for n in namespaces if (vid, n) not in self.inventaire.resultats
+                        and (vault, vid, n) not in self._file]
+            if not principal:
+                autre = self.autres_vaults.get(url)
+                if autre is None:
+                    return
+                autre["namespaces"] += [n for n in nouveaux if n not in autre["namespaces"]]
+            if not nouveaux:
+                self.statusBar().showMessage("Namespace déjà dans l'inventaire.", 4000)
+                return
+            self.inventaire.preparer(nouveaux, vid)
+            self._file += [(vault, vid, n) for n in nouveaux]
+            self._total += len(nouveaux)
+            self._suivants(gen)
+        if sous:
+            self.statusBar().showMessage("Recherche des sous-namespaces de %s…" % nom_ns(nom))
+            lancer(lambda: lister_namespaces(vault, depart=nom)[0], ajouter,
+                   lambda e: (QMessageBox.warning(self, APP_NAME, message_erreur(e)), ajouter([nom])))
+        else:
+            ajouter([nom])
+
+    def retirer_vault(self, url):
+        if any((o.base.vault is not None and getattr(o.base.vault, "base", "") == url) for o in self.onglets_connexion()):
+            QMessageBox.information(self, APP_NAME, "Fermez d'abord les onglets ouverts sur les bases de ce Vault.")
             return
-        self.inventaire.preparer([nom])
-        self._file.append(nom)
-        self._total += 1
-        self._suivants(self._generation)
+        self.autres_vaults.pop(url, None)
+        self._file = [t for t in self._file if t[1] != url]
+        self.inventaire.retirer_vault(url)
+        self.fiche.vue_ensemble()
+        self._maj_entete()
+
+    def vault_de(self, base):
+        return base.vault if base is not None and base.vault is not None else self.vault
 
     # --- fiche ---
     def _selection(self, objet):
         if not objet:
             return
-        genre, obj = objet
+        genre, obj = objet[0], objet[1]
         if genre == "base":
             if self.fiche.base is not obj:
                 self.fiche.afficher(obj)
@@ -5738,18 +6462,18 @@ class FenetrePrincipale(QMainWindow):
             else:
                 self.fiche.selectionner_compte(obj)
         elif genre == "ns":
-            self.fiche.vue_ensemble(obj)
+            self.fiche.vue_ensemble(obj, objet[2] if len(objet) > 2 else "")
         self.onglets.setCurrentIndex(0)
 
     # --- connexions ---
-    def fabrique(self):
+    def fabrique(self, base=None):
         return connecteur_pour
 
     def connecter(self, base, compte, base_courante=None, origine=None):
         if base.moteur == "inconnu":
             QMessageBox.information(self, APP_NAME, "%s : moteur non pris en charge par l'outil." % base.libelle_moteur)
             return
-        if not self.vault.demo and pilote(base.moteur) is None:
+        if not self.vault_de(base).demo and pilote(base.moteur) is None:
             QMessageBox.warning(self, APP_NAME, message_pilote_absent(base.moteur))
             return
         if not compte.connectable():
@@ -5777,8 +6501,8 @@ class FenetrePrincipale(QMainWindow):
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes)
             if rep != QMessageBox.StandardButton.Yes:
                 return
-        fabrique = self.fabrique()
-        vault = self.vault
+        fabrique = self.fabrique(base)
+        vault = self.vault_de(base)
         self.statusBar().showMessage("Connexion à %s avec %s…" % (base.nom, compte.libelle() or compte.nom))
         QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
 
@@ -5831,10 +6555,32 @@ class FenetrePrincipale(QMainWindow):
                                     % (compte.libelle() or compte.nom, message_erreur(e)))
                 return
             texte = message_erreur(e)
-            QMessageBox.warning(self, APP_NAME, "Connexion impossible à %s avec %s :\n\n%s%s"
-                                % (base.nom, compte.libelle() or compte.nom, texte,
-                                   aide_tls(base, texte, self.config.data)))
+            aide = aide_tls(base, texte, self.config.data)
+            message = "Connexion impossible à %s avec %s :\n\n%s%s" % (base.nom, compte.libelle() or compte.nom,
+                                                                       texte, aide)
+            if not (aide and base.moteur in SERVICES_IBM and not getattr(vault, "demo", False)
+                    and base.cle_certificat()):
+                QMessageBox.warning(self, APP_NAME, message)
+                return
+            boite = QMessageBox(QMessageBox.Icon.Warning, APP_NAME, message, parent=self)
+            boite.setTextFormat(Qt.TextFormat.PlainText)
+            b_ibm = boite.addButton("Récupérer chez IBM Cloud…", QMessageBox.ButtonRole.AcceptRole)
+            boite.addButton("Fermer", QMessageBox.ButtonRole.RejectRole)
+            boite.exec()
+            if boite.clickedButton() is b_ibm:
+                self.certificat_ibm(base, lambda: self.connecter(base, compte, base_courante, origine))
         lancer(travail, ok, ko)
+
+    def certificat_ibm(self, base, ensuite=None):
+        """Certificat d'autorité lu chez IBM Cloud (code à usage unique), puis nouvelle tentative."""
+        d = DialogueIbm(self, base)
+        if d.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.statusBar().showMessage("Certificat de %s (IBM Cloud : %s) enregistré." % (base.nom, d.nom_base_ibm), 8000)
+        if self.fiche.base is base:
+            self.fiche.afficher(base, self.fiche.compte)
+        if ensuite is not None:
+            ensuite()
 
     def ouvrir_autre_base(self, onglet, nom_base):
         self.connecter(onglet.base, onglet.compte, base_courante=nom_base, origine=onglet)
@@ -5851,7 +6597,7 @@ class FenetrePrincipale(QMainWindow):
         if not w.peut_fermer():
             return
         self.onglets.removeTab(k)
-        w.fermer(self.vault, bool(self.config.get("revoquerBaux")))
+        w.fermer(self.vault_de(w.base), bool(self.config.get("revoquerBaux")))
         w.hide()
         w.deleteLater()
 
@@ -5924,7 +6670,7 @@ class FenetrePrincipale(QMainWindow):
                 return
         revoquer = bool(self.config.get("revoquerBaux"))
         for o in self.onglets_connexion():
-            o.fermer(self.vault, revoquer, synchrone=True)
+            o.fermer(self.vault_de(o.base), revoquer, synchrone=True)
         try:
             self.config.set("geometrie", base64.b64encode(bytes(self.saveGeometry())).decode("ascii"))
             self.config.enregistrer()

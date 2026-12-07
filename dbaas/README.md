@@ -46,6 +46,7 @@ Les pilotes sont importés **avant** la pose du verrou ; un pilote absent n'emp�
 - Moteurs `database` : configurations (`config/`), rôles dynamiques (`roles/`) et statiques (`static-roles/`), rattachés à leur base par `db_name`.
 - Moteurs KV v1 et v2 : secrets lus pour y trouver une base (URL, JDBC, descripteur Oracle, chaîne ADO.NET, ou champs hôte/port/base) et ses comptes (`username`/`password`, `app_user`/`app_password`…). Au plus 300 secrets par namespace, filtre de chemin possible (Paramètres).
 - Trois analyses de namespaces en parallèle ; F5 relance.
+- **Autre Vault (1.2)** : « Ajouter un namespace… » accepte aussi l'adresse d'un autre Vault, avec son propre jeton (en mémoire seulement). Ses namespaces apparaissent sous un nœud « Vault <adresse> », ses comptes sont lus et révoqués dans ce Vault-là, et F5 le relit aussi. Option « Analyser aussi ses sous-namespaces ». Clic droit sur le nœud : « Retirer ce Vault de l'inventaire ». L'adresse est retenue après une connexion réussie, sans passer devant celle de la connexion principale.
 
 ## Fiche d'une base
 
@@ -83,6 +84,11 @@ Chemin Vault, hôtes, base ou service, options, chaîne de connexion (mot de pas
 - Jeton et mots de passe en mémoire seulement ; le fichier `~/Library/Application Support/DBaaS Explorer/config.json` (droits 600, 10 copies de sécurité) ne contient que les adresses, namespaces et réglages.
 - Certificats toujours vérifiés (trousseau du Mac + certificat d'entreprise facultatif) pour Vault et Elasticsearch ; PostgreSQL `require` devient `verify-full` (réglable) ; MongoDB TLS avec le même fichier d'autorités.
 - Autorité propre à une base (1.1) : un certificat trouvé dans Vault, en PEM ou en base64 (`ca_certificate_base64` d'IBM Cloud Databases, `tls_ca` d'une configuration `database`), est utilisé tout seul pour cette base. Sinon, fiche › « Certificat de la base… » (PEM, DER ou base64) : seul le chemin du fichier est retenu, par `hôte:port` (`certificatsBases`). Les clés privées ne sont jamais lues. En cas de refus, le message explique la cause et les remèdes.
+- **Certificat chez IBM Cloud (1.2)** : pour une base PostgreSQL, MongoDB ou Elasticsearch d'IBM Cloud Databases, « Récupérer chez IBM Cloud… » (dans le message d'erreur) ou « Depuis IBM Cloud… » (dans la fiche) ouvre une session avec un **code à usage unique** IBM (bouton « Obtenir un code… »), comme `ibmcloud login --sso`. L'outil choisit ensuite le compte, retrouve la base (par le guid du nom d'hôte, sinon par l'hôte, ou par le port quand Vault ne donne qu'une IP) et lit son certificat d'autorité. Le certificat est enregistré dans `certificats/` du dossier des réglages, puis la connexion est relancée.
+  - Si Vault ne donne qu'une adresse IP, le vrai nom du serveur est retenu (`nomsTlsBases`) : PostgreSQL se connecte à l'IP (`hostaddr`) en vérifiant le certificat sur ce nom (`verify-full`).
+  - Le code, les jetons IBM et la session restent en mémoire ; seuls des GET partent vers IBM (plus l'échange du code). Le compte choisi est retenu (`ibmCompte`).
+  - Il faut le droit de lire les informations de connexion de la base dans IBM Cloud ; sinon (403), le message renvoie vers l'équipe qui la gère.
+  - Testé seulement contre un faux IBM Cloud : à valider sur le vrai.
 - Verrou anti-exfiltration : aucun programme lancé ; réseau vers Vault, le proxy, et les hôtes de la base choisie seulement. Si un serveur annonce d'autres hôtes (réplicas MongoDB), l'outil demande avant de les autoriser. libpq et FreeTDS (code C) échappent au verrou mais ne reçoivent que l'hôte de l'inventaire.
 - Seules écritures vers Vault : `creds/<rôle>` (création d'un compte temporaire, après confirmation) et `sys/leases/revoke` (sa révocation).
 
