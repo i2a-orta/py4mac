@@ -32,12 +32,12 @@ la sélection (ou le bloc sous le curseur), Ctrl+Maj+Entrée exécute tout, Ctrl
 Python 3.9+, PySide6-Essentials (QtCore, QtGui, QtWidgets), bibliothèque standard et les pilotes ci-dessus.
 """
 
-EMPREINTE = "2afa0de8e8c1aed6"
-REPERES = "5709:e1cd9208,2371f9b8,c11be75c,db99c8f1,19d6593a,76d8d00a,c1b5ac28,e2041579,51aef67e,a5a567b5,a827aa91,4048d5e4,5766fcc9,d90eb270,5b121fdf,abeb3824,f4cbb6e6,f125b10a,9131db39,c2a4d0b1,df964bf5,33b48ad6,6cf49674"
+EMPREINTE = "a6e4629bbd913a90"
+REPERES = "5978:5a58e527,a7c76dcc,9d3c4658,db78cada,4bfcbdea,780cf2e8,4852fb6f,f1b14d3a,59d24363,094bd4bf,bb43641c,531b2060,7b56beb4,d285c06c,fa5fac76,41057465,fcd275e5,3a93fde0,4b03af9b,5ae21006,d6d459ac,96721d65,de768aee,34b6769d"
 
 APP_NAME = "DBaaS Explorer"
 ORG_NAME = "explorateur-maison"
-VERSION = "1.0"
+VERSION = "1.1"
 VERSION_DATE = "07/12/2026"
 
 import base64
@@ -358,7 +358,7 @@ def message_pilote_absent(moteur):
 # Avant le verrou : certificats du trousseau Mac, proxy du système
 # ======================================================================
 
-_CERTS = {"pem": [], "fichier": ""}
+_CERTS = {"pem": [], "fichiers": {}, "dossier": ""}
 _PROXY_AUTO = {"url": "", "exclusions": []}
 
 
@@ -382,9 +382,10 @@ def exporter_certificats_mac():
                 r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", texte, re.S))
 
 
-def fichier_autorites(ca_entreprise=""):
+def fichier_autorites(ca_entreprise="", supplement=""):
     """Fichier PEM (certificats publics seulement) pour les pilotes qui veulent un chemin :
-    certificats du trousseau + certificat d'entreprise. Rangé dans un dossier temporaire privé."""
+    certificats du trousseau + certificat d'entreprise + certificats propres à la base (supplement).
+    Rangé dans un dossier temporaire privé, un fichier par contenu."""
     morceaux = list(_CERTS["pem"])
     if ca_entreprise:
         try:
@@ -392,17 +393,21 @@ def fichier_autorites(ca_entreprise=""):
                 morceaux.append(f.read())
         except Exception:
             pass
+    if supplement:
+        morceaux.append(supplement)
     if not morceaux:
         return ""
     contenu = "\n".join(morceaux) + "\n"
     cle = hashlib.sha256(contenu.encode("ascii", "replace")).hexdigest()[:12]
-    if _CERTS["fichier"] and cle in _CERTS["fichier"] and os.path.exists(_CERTS["fichier"]):
-        return _CERTS["fichier"]
-    dossier = tempfile.mkdtemp(prefix="dbaas-ca-")
-    chemin = os.path.join(dossier, "autorites-%s.pem" % cle)
+    deja = _CERTS["fichiers"].get(cle)
+    if deja and os.path.exists(deja):
+        return deja
+    if not _CERTS["dossier"] or not os.path.isdir(_CERTS["dossier"]):
+        _CERTS["dossier"] = tempfile.mkdtemp(prefix="dbaas-ca-")
+    chemin = os.path.join(_CERTS["dossier"], "autorites-%s.pem" % cle)
     with open(chemin, "w", encoding="ascii", errors="replace") as f:
         f.write(contenu)
-    _CERTS["fichier"] = chemin
+    _CERTS["fichiers"][cle] = chemin
     return chemin
 
 
@@ -455,7 +460,7 @@ class Config:
     DEFAUT = {"vaults": [], "caFile": "", "proxyMode": "auto", "proxy": "", "geometrie": "",
               "limiteLignes": 1000, "lireKv": True, "maxSecretsKv": 300, "filtreKv": "",
               "verifierTlsBases": True, "revoquerBaux": True, "masquerIndexSysteme": True,
-              "retourLigne": False, "separateur": ""}
+              "retourLigne": False, "separateur": "", "certificatsBases": {}}
 
     def __init__(self):
         self.dossier = dossier_config()
@@ -479,6 +484,9 @@ class Config:
                                 "ajoutes": [str(n) for n in (v.get("ajoutes") or []) if isinstance(n, str)],
                                 "derniere": str(v.get("derniere") or "")})
         self.data["vaults"] = propres[:MAX_ADRESSES]
+        # « hôte:port » -> chemin d'un fichier de certificats publics (jamais de clé privée)
+        self.data["certificatsBases"] = {str(k): v for k, v in (self.data.get("certificatsBases") or {}).items()
+                                         if isinstance(v, str) and v}
 
     def get(self, cle):
         return self.data.get(cle, self.DEFAUT.get(cle))
@@ -610,14 +618,14 @@ class Network:
             auth = "Basic " + base64.b64encode(brut.encode("utf-8")).decode("ascii")
         return u.hostname, u.port or 8080, auth
 
-    def requete(self, methode, url, entetes=None, corps=None, delai=30, sans_proxy=False):
+    def requete(self, methode, url, entetes=None, corps=None, delai=30, sans_proxy=False, contexte=None):
         u = urllib.parse.urlsplit(url)
         if u.scheme not in ("https", "http") or not u.hostname:
             raise HttpError(0, "Adresse invalide : %s" % url)
         hote = u.hostname
         port = u.port or (443 if u.scheme == "https" else 80)
         chemin = (u.path or "/") + ("?" + u.query if u.query else "")
-        ctx = self.contexte() if u.scheme == "https" else None
+        ctx = (contexte or self.contexte()) if u.scheme == "https" else None
         proxy = None if sans_proxy else self._proxy_pour(hote)
         try:
             if proxy:
@@ -858,6 +866,8 @@ class Base:
         self.descripteur = ""           # descripteur Oracle complet
         self.url_es = ""
         self.srv = False                # mongodb+srv
+        self.ca_pem = ""                # autorité(s) de la base trouvées dans Vault (certificats publics)
+        self.ca_source = ""
         self.comptes = []
         self.details = {}               # métadonnées non secrètes (affichage)
         self.notes = []
@@ -881,6 +891,13 @@ class Base:
             h, p = self.hotes[0]
             return "%s:%s" % (h, p) if p else h
         return ""
+
+    def cle_certificat(self):
+        """Clé sous laquelle est retenu le certificat choisi à la main pour cette base."""
+        cle = self.hote_principal()
+        if not cle and self.url_es:
+            cle = urllib.parse.urlsplit(self.url_es).netloc.split("@")[-1]
+        return cle.lower()
 
     def hotes_texte(self):
         return ", ".join("%s:%s" % (h, p) if p else h for h, p in self.hotes)
@@ -1226,6 +1243,101 @@ def _premier(plat_bas, cles):
     return ""
 
 
+# ----------------------------------------------------------------------
+# Certificats d'autorité des bases (publics) : dans Vault ou dans un fichier
+# ----------------------------------------------------------------------
+
+_RE_PEM = re.compile(r"-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+?-----END CERTIFICATE-----")
+_RE_CLE_CERT = re.compile(r"(cert|crt|pem|(^|[_.\-])ca($|[_.\-])|^ca|ca$|tls|ssl|root)", re.I)
+_RE_CLE_PRIVEE = re.compile(r"(key|cle|private|privee|secret|pass|pwd|token)", re.I)
+
+
+def _pem_valide(pem):
+    try:
+        ssl.PEM_cert_to_DER_cert(pem)
+        return True
+    except Exception:
+        return False
+
+
+def extraire_certificats(valeur, base64_ok=True):
+    """Certificats publics contenus dans une valeur : blocs PEM, ou base64 d'un PEM
+    (ca_certificate_base64 d'IBM Cloud Databases…). Les clés privées ne sont jamais retenues."""
+    if not isinstance(valeur, str) or len(valeur) > 500000:
+        return []
+    v = valeur.replace("\\n", "\n")
+    trouves = [p for p in _RE_PEM.findall(v) if _pem_valide(p)]
+    if trouves or not base64_ok:
+        return trouves
+    brut = re.sub(r"\s+", "", v)
+    if len(brut) < 200 or not re.match(r"^[A-Za-z0-9+/=_\-]+$", brut):
+        return []
+    try:
+        texte = base64.b64decode(brut.replace("-", "+").replace("_", "/") + "=" * (-len(brut) % 4)).decode(
+            "ascii", "ignore")
+    except Exception:
+        return []
+    return [p for p in _RE_PEM.findall(texte) if _pem_valide(p)]
+
+
+def certificats_du_secret(data, cle="", profondeur=0, trouves=None):
+    """[(champ, pem)] : certificats d'autorité trouvés dans un secret ou une configuration Vault."""
+    trouves = [] if trouves is None else trouves
+    if profondeur > 6 or len(trouves) > 20:
+        return trouves
+    if isinstance(data, dict):
+        for k, v in data.items():
+            certificats_du_secret(v, ("%s.%s" % (cle, k)) if cle else str(k), profondeur + 1, trouves)
+    elif isinstance(data, list):
+        for i, v in enumerate(data[:50]):
+            certificats_du_secret(v, "%s[%d]" % (cle, i), profondeur + 1, trouves)
+    elif isinstance(data, str):
+        feuille = re.sub(r"\[\d+\]$", "", cle.split(".")[-1])
+        if "-----BEGIN CERTIFICATE-----" in data:
+            pems = extraire_certificats(data, base64_ok=False)
+        elif _RE_CLE_CERT.search(feuille) and not _RE_CLE_PRIVEE.search(feuille):
+            pems = extraire_certificats(data)
+        else:
+            pems = []
+        connus = set(p for _c, p in trouves)
+        for p in pems:
+            if p not in connus:
+                trouves.append((cle, p))
+                connus.add(p)
+    return trouves
+
+
+def appliquer_certificats(base, data, origine):
+    trouves = certificats_du_secret(data)
+    if trouves:
+        base.ca_pem = "\n".join(p for _c, p in trouves) + "\n"
+        champs = sorted(set(c for c, _p in trouves))
+        base.ca_source = "%s, champ%s « %s »" % (origine, "s" if len(champs) > 1 else "", " », « ".join(champs))
+
+
+def lire_certificats_fichier(chemin):
+    """Certificats publics d'un fichier .pem / .crt / .cer (PEM, DER, ou base64 d'un PEM).
+    ValueError si le fichier n'en contient aucun."""
+    chemin = os.path.expanduser(chemin)
+    try:
+        with open(chemin, "rb") as f:
+            brut = f.read(2000000)
+    except OSError as e:
+        raise ValueError("Fichier de certificat illisible (%s) : %s" % (chemin_court(chemin), e.strerror or e))
+    texte = brut.decode("ascii", "ignore")
+    pems = extraire_certificats(texte)
+    if not pems and brut[:1] == b"\x30":
+        try:
+            pem = ssl.DER_cert_to_PEM_cert(brut)
+            if _pem_valide(pem):
+                pems = [pem]
+        except Exception:
+            pems = []
+    if not pems:
+        raise ValueError("Aucun certificat dans %s (formats acceptés : PEM, DER, base64)." % chemin_court(chemin))
+    return "\n".join(pems) + "\n"
+
+
 def comptes_du_secret(plat, ns, chemin):
     """Couples utilisateur / mot de passe d'un secret (rapprochés par préfixe : app_user + app_password)."""
     utilisateurs, mdps = {}, {}
@@ -1317,6 +1429,7 @@ def bases_depuis_secret(ns, montage, chemin, data):
                                         lisible=bool(a["mdp"])))
         b.details = {"Secret": "%s%s" % (montage, chemin), "Champ de connexion": a["cle"],
                      "Champs du secret": ", ".join(sorted(plat.keys()))}
+        appliquer_certificats(b, data, "secret Vault")
         bases.append(b)
     return bases
 
@@ -1350,6 +1463,7 @@ def base_depuis_config(ns, montage, nom, cfg):
     b.details = {"Configuration": "%sconfig/%s" % (montage, nom), "Plugin": cfg.get("plugin_name") or "?",
                  "Rôles autorisés": ", ".join(roles) if isinstance(roles, list) else str(roles),
                  "Vérification à l'enregistrement": "oui" if cfg.get("verify_connection", True) else "non"}
+    appliquer_certificats(b, details, "configuration Vault")
     if b.moteur == "inconnu":
         b.notes.append("Moteur non pris en charge par l'outil : fiche seulement.")
     b._roles_autorises = roles if isinstance(roles, list) else []
@@ -2442,6 +2556,33 @@ class Connecteur:
     def exemple(self):
         return ""
 
+    def certificats_base(self):
+        """Certificats propres à la base : trouvés dans Vault, plus le fichier choisi dans la fiche."""
+        morceaux = [self.base.ca_pem] if self.base.ca_pem else []
+        manuel = (self.reglages.get("certificatsBases") or {}).get(self.base.cle_certificat()) or ""
+        if manuel:
+            try:
+                morceaux.append(lire_certificats_fichier(manuel))
+            except ValueError as e:
+                raise ErreurOutil("%s\nChoisissez un autre fichier dans la fiche de la base "
+                                  "(« Certificat de la base… »)." % e)
+        return "\n".join(morceaux)
+
+    def autorites(self):
+        """Fichier PEM pour les pilotes : trousseau + certificat d'entreprise + certificats de la base."""
+        return fichier_autorites(self.reglages.get("caFile") or "", self.certificats_base())
+
+    def contexte_ssl(self):
+        """Contexte TLS vérifié (jamais CERT_NONE) avec les mêmes autorités."""
+        ctx = ssl.create_default_context()
+        ca = self.autorites()
+        if ca:
+            try:
+                ctx.load_verify_locations(cafile=ca)
+            except Exception as e:
+                raise ErreurOutil("Certificats d'autorité illisibles : %s" % e)
+        return ctx
+
     def autoriser_hotes(self):
         for h, p in self.base.hotes:
             if h and p:
@@ -2449,6 +2590,43 @@ class Connecteur:
                     resoudre_autorise(h, p)
                 except socket.gaierror as e:
                     raise ErreurOutil("Hôte introuvable : %s (%s)" % (h, e))
+
+
+_RE_ERREUR_TLS = re.compile(r"certific|x509|self[ -]signed|issuer|does not match host ?name|hostname mismatch|"
+                            r"ssl_server_dn", re.I)
+
+
+def aide_tls(base, texte, reglages):
+    """Explication et remèdes quand le certificat d'une base est refusé ; "" pour une autre erreur."""
+    if not _RE_ERREUR_TLS.search(texte or ""):
+        return ""
+    t = texte.lower()
+    hote = base.hote_principal() or base.cle_certificat() or base.nom
+    nom_faux = ("match host" in t or "hostname mismatch" in t or "not valid for" in t or "dn_match" in t
+                or "server_dn" in t)
+    lignes = ["", "Certificat TLS de la base :"]
+    if nom_faux:
+        lignes.append("le certificat présenté ne porte pas le nom « %s ». L'inventaire donne peut-être une adresse IP "
+                      "ou un alias au lieu du nom inscrit dans le certificat." % hote)
+    else:
+        lignes.append("le certificat de %s est signé par une autorité que l'outil ne connaît pas (autorité propre "
+                      "au service DBaaS, autorité interne, ou certificat autosigné)." % hote)
+    if base.ca_pem:
+        lignes.append("Autorité trouvée dans Vault (%s), utilisée mais insuffisante." % base.ca_source)
+    if (reglages.get("certificatsBases") or {}).get(base.cle_certificat()):
+        lignes.append("Certificat choisi pour cette base : %s, utilisé mais insuffisant."
+                      % chemin_court(reglages["certificatsBases"][base.cle_certificat()]))
+    lignes.append("")
+    lignes.append("Que faire :")
+    lignes.append("  • fiche de la base › « Certificat de la base… » : choisir le certificat d'autorité fourni par le "
+                  "service (.pem, .crt ; IBM Cloud Databases : « ca_certificate_base64 » décodé) ;")
+    lignes.append("  • ou, pour une autorité d'entreprise : fenêtre de connexion à Vault › Avancé › certificat ;")
+    if base.moteur == "postgres":
+        demande = (base.options.get("sslmode") or "prefer").lower()
+        if demande in ("require", "verify-ca") and reglages.get("verifierTlsBases", True):
+            lignes.append("  • Vault demande seulement sslmode=%s ; l'outil le renforce en verify-full. Pour s'en tenir "
+                          "à %s : Paramètres › décocher « Vérifier le certificat des bases »." % (demande, demande))
+    return "\n".join(lignes)
 
 
 def _ouvrir_avec_verrou(fonction):
@@ -2569,6 +2747,15 @@ class ConnecteurSql(Connecteur):
         return '"%s"' % str(nom).replace('"', '""')
 
 
+def _version_libpq(mod):
+    try:
+        if hasattr(mod, "pq"):
+            return int(mod.pq.version())
+        return int(mod.extensions.libpq_version())
+    except Exception:
+        return 0
+
+
 class ConnecteurPostgres(ConnecteurSql):
     dialecte = "postgres"
 
@@ -2581,14 +2768,18 @@ class ConnecteurPostgres(ConnecteurSql):
         kw = {"host": ",".join(h for h, _p in self.base.hotes), "port": ",".join(str(p) for _h, p in self.base.hotes),
               "dbname": self.base_courante or "postgres", "user": self.utilisateur, "password": self._mdp,
               "connect_timeout": 10, "application_name": APP_NAME}
-        sslmode = (o.get("sslmode") or "prefer").lower()
+        demande = (o.get("sslmode") or "prefer").lower()
+        sslmode = demande
         if self.reglages.get("verifierTlsBases", True) and sslmode in ("require", "verify-ca"):
             sslmode = "verify-full"
         kw["sslmode"] = sslmode
+        self.tls = (demande, sslmode)
         if sslmode in ("verify-full", "verify-ca"):
-            ca = fichier_autorites(self.reglages.get("caFile") or "")
+            ca = self.autorites()
             if ca:
                 kw["sslrootcert"] = ca
+            elif _version_libpq(mod) >= 160000:
+                kw["sslrootcert"] = "system"        # autorités du système (libpq 16 et plus)
         for k in ("target_session_attrs", "options", "sslnegotiation"):
             if o.get(k):
                 kw[k] = o[k]
@@ -2682,12 +2873,17 @@ class ConnecteurOracle(ConnecteurSql):
         except Exception:
             pass
         kw = {"user": self.utilisateur, "password": self._mdp, "dsn": dsn}
-        try:
-            kw["tcp_connect_timeout"] = 10
-            self.cnx = _ouvrir_avec_verrou(lambda: od.connect(**kw))
-        except TypeError:
-            kw.pop("tcp_connect_timeout", None)
-            self.cnx = _ouvrir_avec_verrou(lambda: od.connect(**kw))
+        if "tcps" in dsn.lower():
+            kw["ssl_context"] = self.contexte_ssl()
+        kw["tcp_connect_timeout"] = 10
+        for retirer in ("", "tcp_connect_timeout", "ssl_context"):     # anciens pilotes : paramètres inconnus
+            kw.pop(retirer, None)
+            try:
+                self.cnx = _ouvrir_avec_verrou(lambda: od.connect(**kw))
+                break
+            except TypeError:
+                if retirer == "ssl_context":
+                    raise
         self.cnx.autocommit = False
         self.version = "Oracle %s" % getattr(self.cnx, "version", "?")
         try:
@@ -2906,7 +3102,7 @@ class ConnecteurMongo(ConnecteurMongoBase):
             kw["readPreference"] = o["readpreference"]
         if str(o.get("tls") or o.get("ssl") or "").lower() in ("true", "1", "yes"):
             kw["tls"] = True
-            ca = fichier_autorites(self.reglages.get("caFile") or "")
+            ca = self.autorites()
             if ca:
                 kw["tlsCAFile"] = ca
 
@@ -3118,6 +3314,7 @@ class ConnecteurElastic(ConnecteurEsBase):
         if u.scheme == "http" and not self.reglages.get("_http_ok"):
             raise ErreurOutil("L'adresse est en http : le mot de passe circulerait en clair.")
         self._auth = "Basic " + base64.b64encode(("%s:%s" % (self.utilisateur, self._mdp)).encode("utf-8")).decode("ascii")
+        self._ctx = self.contexte_ssl() if u.scheme == "https" and self.certificats_base() else None
         with self.verrou:
             info = self.http("GET", "")
         self.version = "Elasticsearch %s" % ((info.get("version") or {}).get("number", "?"))
@@ -3130,7 +3327,8 @@ class ConnecteurElastic(ConnecteurEsBase):
                    "User-Agent": "%s/%s" % (APP_NAME.replace(" ", "-"), VERSION)}
         if corps is not None:
             entetes["Content-Type"] = "application/x-ndjson" if ndjson else "application/json"
-        status, _h, brut = self.net.requete(methode, url, entetes, corps, delai=60)
+        status, _h, brut = self.net.requete(methode, url, entetes, corps, delai=60,
+                                            contexte=getattr(self, "_ctx", None))
         try:
             rep = json.loads(brut.decode("utf-8")) if brut else {}
         except Exception:
@@ -4691,6 +4889,73 @@ class FicheBase(QScrollArea):
         lay.addWidget(aide)
         lay.addStretch(1)
 
+    def _ligne_tls(self, base):
+        """Autorités utilisées pour vérifier le certificat de la base + choix d'un certificat."""
+        config = self.fen.config
+        cle = base.cle_certificat()
+        manuel = (config.get("certificatsBases") or {}).get(cle) or ""
+        morceaux = []
+        if base.moteur == "postgres":
+            demande = (base.options.get("sslmode") or "prefer").lower()
+            utilise = demande
+            if config.get("verifierTlsBases") and demande in ("require", "verify-ca"):
+                utilise = "verify-full"
+            morceaux.append("sslmode %s" % (demande if demande == utilise else "%s (Vault) → %s" % (demande, utilise)))
+            if utilise not in ("verify-full", "verify-ca"):
+                morceaux.append("certificat non vérifié par libpq dans ce mode")
+        sources = ["trousseau du Mac"]
+        if config.get("caFile"):
+            sources.append("certificat d'entreprise")
+        if base.ca_pem:
+            sources.append(base.ca_source)
+        if manuel:
+            sources.append("fichier %s" % chemin_court(manuel))
+        morceaux.append("autorités : " + " + ".join(sources))
+        h = QHBoxLayout()
+        v = etiquette(" · ".join(morceaux), "valeur", selectionnable=True)
+        v.setWordWrap(True)
+        h.addWidget(v, 1)
+        b = bouton("Certificat de la base…", plat=True,
+                   infobulle="Certificat d'autorité (public) fourni par le service DBaaS pour %s.\n"
+                             "Retenu pour cette adresse ; seul le chemin du fichier est enregistré." % (cle or base.nom))
+        b.clicked.connect(lambda: self._choisir_certificat(base))
+        b.setEnabled(bool(cle))
+        h.addWidget(b)
+        if manuel:
+            r = bouton("Retirer", plat=True, infobulle="Ne plus utiliser %s pour cette base" % chemin_court(manuel))
+            r.clicked.connect(lambda: self._retirer_certificat(base))
+            h.addWidget(r)
+        return h
+
+    def _choisir_certificat(self, base):
+        chemin, _f = QFileDialog.getOpenFileName(self, "Certificat d'autorité de %s" % base.nom,
+                                                 os.path.expanduser("~"),
+                                                 "Certificats (*.pem *.crt *.cer *.der *.txt *.b64);;Tous (*)")
+        if not chemin:
+            return
+        try:
+            pems = lire_certificats_fichier(chemin)
+        except ValueError as e:
+            QMessageBox.warning(self, APP_NAME, str(e))
+            return
+        config = self.fen.config
+        certs = dict(config.get("certificatsBases") or {})
+        certs[base.cle_certificat()] = chemin
+        config.set("certificatsBases", certs)
+        config.enregistrer()
+        n = pems.count("BEGIN CERTIFICATE")
+        self.fen.statusBar().showMessage("%d certificat(s) retenu(s) pour %s. Relancez la connexion."
+                                         % (n, base.cle_certificat()), 8000)
+        self.afficher(base, self.compte)
+
+    def _retirer_certificat(self, base):
+        config = self.fen.config
+        certs = dict(config.get("certificatsBases") or {})
+        certs.pop(base.cle_certificat(), None)
+        config.set("certificatsBases", certs)
+        config.enregistrer()
+        self.afficher(base, self.compte)
+
     def afficher(self, base, compte=None):
         self.base = base
         comptes_ok = [c for c in base.comptes if c.connectable()]
@@ -4752,6 +5017,8 @@ class FicheBase(QScrollArea):
         for k, v in base.details.items():
             if v:
                 form.addRow(k, ligne(str(v)))
+        if base.moteur in ("postgres", "mongo", "oracle", "elastic"):
+            form.addRow("TLS", self._ligne_tls(base))
         lay.addLayout(form)
         for n in base.notes:
             l = etiquette(n, "bandeau")
@@ -5563,8 +5830,10 @@ class FenetrePrincipale(QMainWindow):
                 QMessageBox.warning(self, APP_NAME, "Vault refuse de donner les identifiants de %s :\n%s"
                                     % (compte.libelle() or compte.nom, message_erreur(e)))
                 return
-            QMessageBox.warning(self, APP_NAME, "Connexion impossible à %s avec %s :\n\n%s"
-                                % (base.nom, compte.libelle() or compte.nom, message_erreur(e)))
+            texte = message_erreur(e)
+            QMessageBox.warning(self, APP_NAME, "Connexion impossible à %s avec %s :\n\n%s%s"
+                                % (base.nom, compte.libelle() or compte.nom, texte,
+                                   aide_tls(base, texte, self.config.data)))
         lancer(travail, ok, ko)
 
     def ouvrir_autre_base(self, onglet, nom_base):

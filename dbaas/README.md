@@ -82,6 +82,7 @@ Chemin Vault, hôtes, base ou service, options, chaîne de connexion (mot de pas
 
 - Jeton et mots de passe en mémoire seulement ; le fichier `~/Library/Application Support/DBaaS Explorer/config.json` (droits 600, 10 copies de sécurité) ne contient que les adresses, namespaces et réglages.
 - Certificats toujours vérifiés (trousseau du Mac + certificat d'entreprise facultatif) pour Vault et Elasticsearch ; PostgreSQL `require` devient `verify-full` (réglable) ; MongoDB TLS avec le même fichier d'autorités.
+- Autorité propre à une base (1.1) : un certificat trouvé dans Vault, en PEM ou en base64 (`ca_certificate_base64` d'IBM Cloud Databases, `tls_ca` d'une configuration `database`), est utilisé tout seul pour cette base. Sinon, fiche › « Certificat de la base… » (PEM, DER ou base64) : seul le chemin du fichier est retenu, par `hôte:port` (`certificatsBases`). Les clés privées ne sont jamais lues. En cas de refus, le message explique la cause et les remèdes.
 - Verrou anti-exfiltration : aucun programme lancé ; réseau vers Vault, le proxy, et les hôtes de la base choisie seulement. Si un serveur annonce d'autres hôtes (réplicas MongoDB), l'outil demande avant de les autoriser. libpq et FreeTDS (code C) échappent au verrou mais ne reçoivent que l'hôte de l'inventaire.
 - Seules écritures vers Vault : `creds/<rôle>` (création d'un compte temporaire, après confirmation) et `sys/leases/revoke` (sa révocation).
 
