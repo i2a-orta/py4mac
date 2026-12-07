@@ -32,12 +32,12 @@ la sélection (ou le bloc sous le curseur), Ctrl+Maj+Entrée exécute tout, Ctrl
 Python 3.9+, PySide6-Essentials (QtCore, QtGui, QtWidgets), bibliothèque standard et les pilotes ci-dessus.
 """
 
-EMPREINTE = "e38409b7380c9e6c"
-REPERES = "6724:6da591f9,498e0d1c,b1775be1,099d3276,786266b7,554ad98d,2c083180,489c7b4a,b620531b,bcfb867c,491cc068,a681cfd2,068c63ed,a2713bc5,39e452e7,7db06851,7bfaa63c,9633a5c6,9eb48d90,955b3298,1a2fca7d,18fb0d8f,063c442b,79922791,5520e597,4b6e2e30,766bd4e4"
+EMPREINTE = "9f15293572d9e23d"
+REPERES = "6980:7b463e4c,16ca9d7c,826854d0,f0ee1e2c,f113eb07,e90d50a1,80c0c689,9ab5acc3,3ffaf80b,d7ccb1fc,314c1f92,f7c9fccb,f8f7bb05,5f162387,ac6310f0,ce76b78a,3c92f855,39ffddb0,5fda1ffc,c905d73e,64c9cad8,78f5c336,047948fb,52e716a3,73c00aef,2181f6d5,39d16008,cd22948d"
 
 APP_NAME = "DBaaS Explorer"
 ORG_NAME = "explorateur-maison"
-VERSION = "1.2"
+VERSION = "1.3"
 VERSION_DATE = "07/12/2026"
 
 import base64
@@ -359,7 +359,7 @@ def message_pilote_absent(moteur):
 # ======================================================================
 
 _CERTS = {"pem": [], "fichiers": {}, "dossier": ""}
-_PROXY_AUTO = {"url": "", "exclusions": []}
+_PROXY_AUTO = {"url": "", "exclusions": [], "pac": ""}
 
 
 def exporter_certificats_mac():
@@ -424,8 +424,39 @@ def detecter_proxy():
             exclusions += list(reglages.get("exceptions", []) or [])
         except Exception:
             pass
+        # Fichier de configuration automatique (PAC) : son adresse seulement (lu plus tard, à la demande)
+        try:
+            r = subprocess.run(["/usr/sbin/scutil", "--proxy"], capture_output=True, timeout=10)
+            texte = r.stdout.decode("utf-8", "replace")
+            actif = re.search(r"ProxyAutoConfigEnable\s*:\s*1", texte)
+            m = re.search(r"ProxyAutoConfigURLString\s*:\s*(\S+)", texte)
+            if actif and m:
+                _PROXY_AUTO["pac"] = m.group(1)
+        except Exception:
+            pass
     _PROXY_AUTO["url"] = url
     _PROXY_AUTO["exclusions"] = exclusions
+
+
+def proxies_du_pac(net):
+    """Proxys cités dans le fichier PAC du Mac (« PROXY hote:port »), dans l'ordre. Le PAC est un
+    programme JavaScript que l'outil n'exécute pas : il en tire seulement les adresses proposées."""
+    pac = _PROXY_AUTO.get("pac") or ""
+    if not pac:
+        return []
+    if pac.startswith("file://"):
+        with open(urllib.parse.unquote(urllib.parse.urlsplit(pac).path), "r", encoding="utf-8", errors="replace") as f:
+            texte = f.read(500000)
+    else:
+        status, _h, brut = net.requete("GET", pac, delai=10, sans_proxy=True)
+        if status != 200:
+            raise HttpError(status, "Fichier PAC illisible (%d) : %s" % (status, pac))
+        texte = brut.decode("utf-8", "replace")
+    vus = []
+    for p in re.findall(r"PROXY\s+([\w.\-]+:\d+)", texte):
+        if p not in vus:
+            vus.append(p)
+    return vus
 
 
 # ======================================================================
@@ -451,6 +482,47 @@ def dossier_config():
 
 MAX_ADRESSES = 20
 
+_CLES_PAAS = {"proxyMode": "proxyMode", "proxy": "proxy", "proxyUrl": "proxy", "httpsProxy": "proxy",
+              "iamUrl": "iam", "iam_url": "iam", "iamURL": "iam", "caFile": "caFile"}
+
+
+def reglages_paas():
+    """Réglages réseau de PaaS Explorer sur ce Mac (proxy, adresses IAM, certificat d'entreprise), pour
+    joindre IBM Cloud de la même façon. Lecture seule ; PaaS Explorer n'enregistre aucun secret."""
+    res = {"proxyMode": "", "proxy": "", "iam": [], "caFile": "", "fichier": ""}
+    racine = os.path.dirname(dossier_config())
+    for nom in ("PaaS Explorer", "PaaSExplorer"):
+        chemin = os.path.join(racine, nom, "config.json")
+        try:
+            with open(chemin, "r", encoding="utf-8") as f:
+                donnees = json.load(f)
+        except Exception:
+            continue
+        trouve = {"iam": []}
+
+        def parcourir(d, prof=0):
+            if prof > 6:
+                return
+            if isinstance(d, dict):
+                for k, v in d.items():
+                    cle = _CLES_PAAS.get(k)
+                    if cle and isinstance(v, str) and v.strip():
+                        if cle == "iam":
+                            if v.strip() not in trouve["iam"]:
+                                trouve["iam"].append(v.strip())
+                        elif cle not in trouve:
+                            trouve[cle] = v.strip()
+                    else:
+                        parcourir(v, prof + 1)
+            elif isinstance(d, list):
+                for v in d[:200]:
+                    parcourir(v, prof + 1)
+        parcourir(donnees)
+        res.update(trouve)
+        res["fichier"] = chemin
+        break
+    return res
+
 
 class Config:
     """Réglages enregistrés. Jamais de jeton ni de mot de passe ici : ils restent en mémoire.
@@ -461,7 +533,7 @@ class Config:
               "limiteLignes": 1000, "lireKv": True, "maxSecretsKv": 300, "filtreKv": "",
               "verifierTlsBases": True, "revoquerBaux": True, "masquerIndexSysteme": True,
               "retourLigne": False, "separateur": "", "certificatsBases": {},
-              "nomsTlsBases": {}, "ibmCompte": ""}
+              "nomsTlsBases": {}, "ibmCompte": "", "proxyIbm": "", "ibmPrive": False}
 
     def __init__(self):
         self.dossier = dossier_config()
@@ -599,6 +671,21 @@ class Network:
         self._ctx, self._ctx_cle = ctx, ca
         return ctx
 
+    @staticmethod
+    def _analyser_proxy(url):
+        if not url:
+            return None
+        if "://" not in url:
+            url = "http://" + url
+        u = urllib.parse.urlsplit(url)
+        if not u.hostname:
+            return None
+        auth = None
+        if u.username:
+            brut = "%s:%s" % (urllib.parse.unquote(u.username), urllib.parse.unquote(u.password or ""))
+            auth = "Basic " + base64.b64encode(brut.encode("utf-8")).decode("ascii")
+        return u.hostname, u.port or 8080, auth
+
     def _proxy_pour(self, hote):
         mode = self.config.get("proxyMode")
         if mode == "aucun":
@@ -617,20 +704,11 @@ class Network:
                     return None
             if h in ("localhost", "127.0.0.1", "::1"):
                 return None
-        if not url:
-            return None
-        if "://" not in url:
-            url = "http://" + url
-        u = urllib.parse.urlsplit(url)
-        if not u.hostname:
-            return None
-        auth = None
-        if u.username:
-            brut = "%s:%s" % (urllib.parse.unquote(u.username), urllib.parse.unquote(u.password or ""))
-            auth = "Basic " + base64.b64encode(brut.encode("utf-8")).decode("ascii")
-        return u.hostname, u.port or 8080, auth
+        return self._analyser_proxy(url)
 
-    def requete(self, methode, url, entetes=None, corps=None, delai=30, sans_proxy=False, contexte=None):
+    def requete(self, methode, url, entetes=None, corps=None, delai=30, sans_proxy=False, contexte=None,
+                proxy_force=""):
+        """proxy_force : « hote:port » imposé pour cette requête (proxy d'IBM Cloud, par exemple)."""
         u = urllib.parse.urlsplit(url)
         if u.scheme not in ("https", "http") or not u.hostname:
             raise HttpError(0, "Adresse invalide : %s" % url)
@@ -638,7 +716,10 @@ class Network:
         port = u.port or (443 if u.scheme == "https" else 80)
         chemin = (u.path or "/") + ("?" + u.query if u.query else "")
         ctx = (contexte or self.contexte()) if u.scheme == "https" else None
-        proxy = None if sans_proxy else self._proxy_pour(hote)
+        if proxy_force:
+            proxy = self._analyser_proxy(proxy_force)
+        else:
+            proxy = None if sans_proxy else self._proxy_pour(hote)
         try:
             if proxy:
                 resoudre_autorise(proxy[0], proxy[1])
@@ -668,6 +749,11 @@ class Network:
         except socket.timeout:
             raise HttpError(0, "Délai dépassé en attendant %s" % hote)
         except (OSError, http.client.HTTPException) as e:
+            if proxy and "407" in str(e):
+                raise HttpError(0, "Le proxy %s demande une authentification (407) : l'outil ne la gère pas "
+                                   "(mot de passe jamais demandé). Essayez un autre proxy de l'entreprise." % proxy[0])
+            if proxy and "Tunnel connection failed" in str(e):
+                raise HttpError(0, "Le proxy %s refuse d'aller vers %s : %s" % (proxy[0], hote, e))
             raise HttpError(0, "Connexion impossible à %s : %s" % (hote, e))
         finally:
             conn.close()
@@ -1773,6 +1859,10 @@ class IbmCloud:
     DATABASES = "https://api.%s.databases.cloud.ibm.com"
     PAGE_CODE = "https://iam.cloud.ibm.com/identity/passcode"
     DOMAINE = ".cloud.ibm.com"
+    # Réseau privé IBM Cloud (accès par le réseau de l'entreprise, sans Internet)
+    IAM_PRIVE = "https://private.iam.cloud.ibm.com"
+    RESSOURCES_PRIVE = "https://private.resource-controller.cloud.ibm.com"
+    DATABASES_PRIVE = "https://api.%s.private.databases.cloud.ibm.com"
 
     def __init__(self, net):
         self.net = net
@@ -1781,6 +1871,54 @@ class IbmCloud:
         self.expire = 0.0
         self.compte = ""
         self.liste_comptes = []
+        self.proxy = ""                 # « hote:port » : proxy de l'entreprise vers IBM Cloud (facultatif)
+        self.prive = False              # points d'accès privés d'IBM Cloud
+        self.iam_perso = ""             # adresse IAM reprise de PaaS Explorer
+        self.ca = ""                    # certificat d'entreprise (PaaS Explorer) pour IBM Cloud
+        self._ctx = None
+        self._ctx_cle = None
+
+    def _iam(self):
+        return (self.iam_perso or (self.IAM_PRIVE if self.prive else self.IAM)).rstrip("/")
+
+    def _ressources(self):
+        return self.RESSOURCES_PRIVE if self.prive else self.RESSOURCES
+
+    def _databases(self):
+        return self.DATABASES_PRIVE if self.prive else self.DATABASES
+
+    def _contexte(self):
+        if not self.ca:
+            return None
+        if self._ctx is None or self._ctx_cle != self.ca:
+            ctx = ssl.create_default_context()
+            ca = fichier_autorites(self.ca)
+            if ca:
+                ctx.load_verify_locations(cafile=ca)
+            self._ctx, self._ctx_cle = ctx, self.ca
+        return self._ctx
+
+    def _choisir_reseau(self):
+        """Sans proxy, si l'adresse publique d'IAM est introuvable mais que l'adresse privée répond
+        (réseau d'entreprise relié à IBM Cloud), on passe aux points d'accès privés."""
+        if self.proxy or self.iam_perso or self.prive:
+            return
+        hote = urllib.parse.urlsplit(self.IAM).hostname or ""
+        if self.net._proxy_pour(hote):
+            return
+        try:
+            resoudre_autorise(hote, 443)
+            return
+        except socket.gaierror:
+            pass
+        u = urllib.parse.urlsplit(self.IAM_PRIVE)
+        try:
+            resoudre_autorise(u.hostname or "", u.port or 443)
+            # le nom privé existe aussi dans le DNS public : on vérifie qu'il est vraiment joignable
+            socket.create_connection((u.hostname, u.port or 443), timeout=4).close()
+        except OSError:
+            return
+        self.prive = True
 
     def ouverte(self):
         return bool(self._acces) and time.time() < self.expire - 60
@@ -1797,7 +1935,8 @@ class IbmCloud:
             entetes["Authorization"] = "Basic " + base64.b64encode(b"bx:bx").decode("ascii")
         elif bearer:
             entetes["Authorization"] = "Bearer " + self._acces
-        status, _h, brut = self.net.requete(methode, url, entetes, donnees)
+        status, _h, brut = self.net.requete(methode, url, entetes, donnees, proxy_force=self.proxy,
+                                            contexte=self._contexte())
         try:
             rep = json.loads(brut.decode("utf-8")) if brut else {}
         except Exception:
@@ -1825,8 +1964,9 @@ class IbmCloud:
         code = (code or "").strip()
         if not code:
             raise ErreurOutil("Indiquez un code à usage unique.")
+        self._choisir_reseau()
         try:
-            rep = self._appel("POST", self.IAM + "/identity/token",
+            rep = self._appel("POST", self._iam() + "/identity/token",
                               form={"grant_type": "urn:ibm:params:oauth:grant-type:passcode",
                                     "passcode": code, "response_type": "cloud_iam"})
         except HttpError as e:
@@ -1837,7 +1977,16 @@ class IbmCloud:
         self._jetons(rep)
 
     def comptes(self):
-        """[(guid, nom)] des comptes IBM Cloud accessibles."""
+        """[(guid, nom)] des comptes IBM Cloud accessibles (à défaut : le compte inscrit dans le jeton)."""
+        try:
+            return self._comptes()
+        except HttpError as e:
+            guid = compte_du_jeton(self._acces)
+            if guid and e.status in (0, 403, 404):
+                return [(guid, "compte %s (du jeton)" % guid[:8])]
+            raise
+
+    def _comptes(self):
         res, url = [], self.COMPTES + "/coe/v2/accounts"
         for _page in range(10):
             rep = self._appel("GET", url)
@@ -1855,7 +2004,7 @@ class IbmCloud:
     def choisir_compte(self, guid):
         if guid == self.compte:
             return
-        rep = self._appel("POST", self.IAM + "/identity/token",
+        rep = self._appel("POST", self._iam() + "/identity/token",
                           form={"grant_type": "refresh_token", "refresh_token": self._rafraichir,
                                 "bss_account": guid})
         self._jetons(rep)
@@ -1864,7 +2013,7 @@ class IbmCloud:
     def deploiements(self, moteur):
         """Instances IBM Cloud Databases du moteur : [{nom, crn, guid, region}]."""
         mots = SERVICES_IBM.get(moteur, ())
-        res, url = [], self.RESSOURCES + "/v2/resource_instances?type=service_instance&limit=100"
+        res, url = [], self._ressources() + "/v2/resource_instances?type=service_instance&limit=100"
         for _page in range(30):
             rep = self._appel("GET", url)
             for r in rep.get("resources") or []:
@@ -1877,13 +2026,13 @@ class IbmCloud:
             suivant = rep.get("next_url") or ""
             if not suivant:
                 break
-            url = suivant if suivant.startswith("https://") else self.RESSOURCES + suivant
+            url = suivant if suivant.startswith("https://") else self._ressources() + suivant
         return res
 
     def connexion(self, dep):
         """Informations de connexion publiques et privées d'un déploiement : (hôtes, [pem])."""
         hotes, pems, erreurs = [], [], []
-        racine = (self.DATABASES % dep["region"]) + "/v5/ibm/deployments/" + urllib.parse.quote(dep["crn"], safe="")
+        racine = (self._databases() % dep["region"]) + "/v5/ibm/deployments/" + urllib.parse.quote(dep["crn"], safe="")
         for type_point in ("public", "private"):
             try:
                 rep = self._appel("GET", racine + "/users/database/admin/connections/" + type_point)
@@ -1925,6 +2074,16 @@ class IbmCloud:
                     trouves.append((dep, hotes, pems))
                     break
         return trouves[0] if len(trouves) == 1 else None
+
+
+def compte_du_jeton(jeton):
+    """Compte IBM Cloud (bss) inscrit dans un jeton IAM, sans vérifier la signature (simple lecture)."""
+    try:
+        charge = jeton.split(".")[1]
+        donnees = json.loads(base64.urlsafe_b64decode(charge + "=" * (-len(charge) % 4)).decode("utf-8"))
+        return str((donnees.get("account") or {}).get("bss") or "")
+    except Exception:
+        return ""
 
 
 def _hotes_ibm(donnees, profondeur=0):
@@ -5865,6 +6024,26 @@ class DialogueIbm(QDialog):
         lk.addWidget(self.compte, 1)
         lay.addWidget(self.bloc_compte)
         self.bloc_compte.hide()
+        self.bloc_proxy = QWidget()
+        lp = QVBoxLayout(self.bloc_proxy)
+        lp.setContentsMargins(0, 0, 0, 0)
+        lp.setSpacing(4)
+        lp1 = QHBoxLayout()
+        lp1.addWidget(etiquette("Proxy vers IBM Cloud"))
+        self.proxy = QComboBox()
+        self.proxy.setEditable(True)
+        self.proxy.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.proxy.lineEdit().setPlaceholderText("proxy.entreprise.fr:8080 (vide = sans proxy)")
+        lp1.addWidget(self.proxy, 1)
+        lp.addLayout(lp1)
+        self.chk_prive = QCheckBox("Réseau privé IBM Cloud (private.iam.cloud.ibm.com…), sans passer par Internet")
+        lp.addWidget(self.chk_prive)
+        self.lbl_pac = etiquette("", "discret")
+        self.lbl_pac.setWordWrap(True)
+        self.lbl_pac.setTextFormat(Qt.TextFormat.PlainText)
+        lp.addWidget(self.lbl_pac)
+        lay.addWidget(self.bloc_proxy)
+        self.bloc_proxy.hide()
         self.liste = QTreeWidget()
         self.liste.setRootIsDecorated(False)
         self.liste.setHeaderLabels(["Base IBM Cloud Databases", "Région", "Service"])
@@ -5887,6 +6066,20 @@ class DialogueIbm(QDialog):
         self.btn_ok.clicked.connect(self._suivant)
         bas.addWidget(self.btn_ok)
         lay.addLayout(bas)
+        self.paas = reglages_paas()
+        config = fen.config
+        if self.paas["caFile"] and not config.get("caFile") and not self.ibm.ca:
+            self.ibm.ca = os.path.expanduser(self.paas["caFile"])
+        if not self.ibm.iam_perso:
+            iam = [u for u in self.paas["iam"] if urllib.parse.urlsplit(u).hostname
+                   and (urllib.parse.urlsplit(u).hostname or "").endswith(IbmCloud.DOMAINE)
+                   and urllib.parse.urlsplit(u).hostname != urllib.parse.urlsplit(IbmCloud.IAM).hostname]
+            if iam:
+                self.ibm.iam_perso = iam[0]
+        prive = config.get("ibmPrive") or any("private." in u for u in self.paas["iam"])
+        self.chk_prive.setChecked(bool(prive or self.ibm.prive))
+        if config.get("proxyIbm") or self.paas["proxy"] or prive:
+            self._montrer_proxy()
         if self.ibm.ouverte():
             self.bloc_code.hide()
             self.etat.setText("Session IBM Cloud déjà ouverte : pas besoin de nouveau code.")
@@ -5894,7 +6087,57 @@ class DialogueIbm(QDialog):
         else:
             self.code.setFocus()
 
+    def _montrer_proxy(self):
+        """Champ du proxy vers IBM Cloud, avec les proxys connus : réglage retenu, système, fichier PAC."""
+        if not self.bloc_proxy.isHidden():
+            return
+        self.bloc_proxy.show()
+        QTimer.singleShot(0, self.adjustSize)
+        config = self.fen.config
+
+        def ajouter(liste):
+            for p in liste:
+                p = re.sub(r"^\w+://", "", (p or "").strip()).rstrip("/")
+                if p and self.proxy.findText(p) < 0:
+                    self.proxy.addItem(p)
+            if not self.proxy.currentText() and self.proxy.count():
+                self.proxy.setCurrentIndex(0)
+        ajouter([config.get("proxyIbm"), self.paas["proxy"], _PROXY_AUTO["url"], config.get("proxy")])
+        if self.paas["proxy"] and not config.get("proxyIbm"):
+            self.proxy.setCurrentIndex(max(0, self.proxy.findText(re.sub(r"^\w+://", "", self.paas["proxy"]).rstrip("/"))))
+        origine = ""
+        if self.paas["fichier"]:
+            details = []
+            if self.paas["proxy"]:
+                details.append("proxy %s" % self.paas["proxy"])
+            if self.paas["iam"]:
+                details.append("IAM %s" % ", ".join(self.paas["iam"][:2]))
+            origine = "Réglages de PaaS Explorer repris%s. " % ((" : " + " ; ".join(details)) if details else "")
+        pac = _PROXY_AUTO.get("pac") or ""
+        if not pac:
+            self.lbl_pac.setText(origine + "Aucun fichier de configuration automatique (PAC) sur ce Mac : saisissez "
+                                 "le proxy de l'entreprise (celui de PaaS Explorer, Réglages Système › Réseau › Détails "
+                                 "› Proxys, ou votre équipe réseau).")
+            return
+        self.lbl_pac.setText(origine + "Lecture du fichier PAC %s…" % pac)
+
+        def ok(liste):
+            ajouter(liste)
+            self.lbl_pac.setText(origine + ("%d proxy(s) trouvé(s) dans le fichier PAC du Mac (%s). Choisissez-en un, "
+                                            "puis recommencez." % (len(liste), pac) if liste else
+                                            "Aucun proxy lisible dans le fichier PAC %s : saisissez-le." % pac))
+
+        def ko(e):
+            self.lbl_pac.setText(origine + "Fichier PAC illisible (%s) : saisissez le proxy."
+                                 % message_erreur(e).splitlines()[0])
+        lancer(lambda: proxies_du_pac(self.fen.net), ok, ko)
+
     def _travail(self, texte, fonction, ok):
+        if not self.bloc_proxy.isHidden():
+            self.ibm.proxy = re.sub(r"^\w+://", "", self.proxy.currentText().strip()).rstrip("/")
+            self.ibm.prive = self.chk_prive.isChecked()
+        else:
+            self.ibm.proxy = self.fen.config.get("proxyIbm") or ""
         self._occupe = True
         self.btn_ok.setEnabled(False)
         self.etat.setStyleSheet("")
@@ -5927,6 +6170,14 @@ class DialogueIbm(QDialog):
             msg = ("IBM Cloud refuse (403) : votre compte n'a pas le droit de lire les informations de connexion de "
                    "cette base. Demandez son certificat d'autorité (public) à l'équipe qui la gère, puis choisissez-le "
                    "avec « Certificat de la base… ».\n" + (e.detail or ""))
+        elif isinstance(e, HttpError) and e.status == 0:
+            # réseau : le code n'a pas été envoyé (ou pas reçu) et reste donc valable
+            self._montrer_proxy()
+            if "introuvable" in msg:
+                msg += ("\nCe Mac n'accède pas directement à Internet : IBM Cloud doit passer par le proxy de "
+                        "l'entreprise. Choisissez-le ci-dessous, puis recommencez (le code reste valable).")
+            elif not self.ibm.proxy:
+                msg += "\nIndiquez le proxy de l'entreprise ci-dessous, puis recommencez."
         elif self._etape == "code":
             self.code.clear()
         self.etat.setStyleSheet("color:%s" % C["err"])
@@ -5940,7 +6191,6 @@ class DialogueIbm(QDialog):
             if not code:
                 self.etat.setText("Collez le code à usage unique (bouton « Obtenir un code… »).")
                 return
-            self.code.clear()
             ibm = self.ibm
 
             def connexion():
@@ -5965,6 +6215,12 @@ class DialogueIbm(QDialog):
             self._travail("Lecture du certificat de %s…" % dep["nom"], lambda: (dep,) + ibm.connexion(dep), self._finir)
 
     def _comptes(self, comptes):
+        self.code.clear()
+        self.chk_prive.setChecked(self.ibm.prive)
+        if (self.fen.config.get("proxyIbm"), self.fen.config.get("ibmPrive")) != (self.ibm.proxy, self.ibm.prive):
+            self.fen.config.set("proxyIbm", self.ibm.proxy)
+            self.fen.config.set("ibmPrive", self.ibm.prive)
+            self.fen.config.enregistrer()
         self.bloc_code.hide()
         if not comptes:
             self.etat.setText("Aucun compte IBM Cloud accessible avec cette session.")
